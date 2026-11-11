@@ -1,0 +1,530 @@
+"""#3970 — record shapes for whole books: reads stay raw, writes take typed records.
+
+The contract knew one document, the sales invoice, in one direction. These cases
+hold the rest of the books: six record kinds, a typed shape for each, the two
+adapter methods, the capability flags and the gate's checks on them.
+
+Nothing here is a real connector. The in-test connector that writes
+(:class:`_Ledgerbook`) keeps its "ERP" in a dict, with the one property that
+matters: it can find a record by the external reference it stored with it.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+from decimal import Decimal
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from erp_connector_sdk import records
+from erp_connector_sdk.adapter import BaseERPAdapter
+from erp_connector_sdk.capabilities import BOOKS_NO_LOOKUP, BOOKS_READ, BOOKS_WRITE, FETCH, NORMALISE
+from erp_connector_sdk.conformance.gate import ADOPTION, ALL_CHECK_IDS, CHECK_DESCRIPTIONS, GateHost, check_connector
+from erp_connector_sdk.records import (
+    RECORD_KINDS,
+    RECORD_SHAPES,
+    REFUSED_MISSING_DEPENDENCY,
+    REFUSED_UNSUPPORTED_KIND,
+    Address,
+    Contact,
+    CustomerRecord,
+    ItemLedgers,
+    ItemRecord,
+    LedgerNature,
+    LedgerRecord,
+    OpeningBalance,
+    OpeningStock,
+    PaymentTerms,
+    Posting,
+    RawRecord,
+    RecordRef,
+    Side,
+    SupplierRecord,
+    TaxCodeRecord,
+    TaxRegistration,
+    UnsupportedRecordKind,
+    VoucherLine,
+    VoucherRecord,
+    VoucherType,
+    WriteKey,
+    WriteResult,
+    parse_record,
+)
+from tests.test_conformance import _registry, _Stub
+
+# ── one full example of each shape ────────────────────────
+
+_PARTY = {
+    "name": "Northwind Traders",
+    "code": "C-0042",
+    "tax_registrations": [TaxRegistration(scheme="registration no.", value="100200300400003")],
+    "addresses": [
+        Address(
+            label="billing",
+            lines=["12 Harbour Road", "Unit 4"],
+            city="Port",
+            region="North",
+            postal_code="00100",
+            country="XX",
+        )
+    ],
+    "contacts": [Contact(name="A. Buyer", role="accounts", email="ap@example.test", phone="+000 555 0100")],
+    "currency": "KWD",
+    "payment_terms": PaymentTerms(name="Net 30", days=30),
+    "opening_balance": OpeningBalance(
+        amount=Decimal("1250.500"), side=Side.DEBIT, currency="KWD", as_of=dt.date(2026, 4, 1)
+    ),
+}
+
+EXAMPLES: dict[str, records.BookRecord] = {
+    "customer": CustomerRecord(source_ref="cust-42", extensions={"x_region_manager": "R. Lee"}, **_PARTY),
+    "supplier": SupplierRecord(source_ref="supp-7", extensions={"x_rating": 4}, **_PARTY),
+    "item": ItemRecord(
+        source_ref="item-9",
+        name="Widget, large",
+        code="W-L",
+        unit="pcs",
+        is_service=False,
+        sales_price=Decimal("19.995"),
+        purchase_price=Decimal("11.5"),
+        currency="KWD",
+        default_tax_code="tax-std",
+        ledgers=ItemLedgers(sales="led-sales", purchase="led-purchases", inventory="led-stock"),
+        opening_stock=OpeningStock(quantity=Decimal("40"), value=Decimal("460.000"), as_of=dt.date(2026, 4, 1)),
+        extensions={"x_barcode": "0001112223334", "nested": {"shelf": ["A", 3]}},
+    ),
+    "ledger": LedgerRecord(
+        source_ref="led-sales",
+        name="Sales",
+        code="4000",
+        parent="grp-income",
+        is_group=False,
+        nature=LedgerNature.INCOME,
+        opening_balance=OpeningBalance(amount=Decimal("0"), side=Side.CREDIT),
+        extensions={"x_cost_centre": "CC-1"},
+    ),
+    "tax_code": TaxCodeRecord(
+        source_ref="tax-std",
+        name="Standard",
+        rate=Decimal("5"),
+        tax_kind="output",
+        ledgers=["led-tax-payable"],
+        extensions={"x_report_box": "1a"},
+    ),
+    "voucher": VoucherRecord(
+        source_ref="vch-1001",
+        voucher_type=VoucherType.SALES,
+        date=dt.date(2026, 11, 11),
+        number="S/1001",
+        party="cust-42",
+        currency="KWD",
+        narration="Widgets",
+        lines=[
+            VoucherLine(
+                description="Widget, large",
+                item="item-9",
+                quantity=Decimal("3"),
+                unit="pcs",
+                unit_price=Decimal("19.995"),
+                amount=Decimal("59.985"),
+                tax_code="tax-std",
+                tax_amount=Decimal("2.999"),
+                extensions={"x_batch": "B7"},
+            )
+        ],
+        postings=[
+            Posting(ledger="led-receivable", side=Side.DEBIT, amount=Decimal("62.984")),
+            Posting(ledger="led-sales", side=Side.CREDIT, amount=Decimal("59.985")),
+            Posting(ledger="led-tax-payable", side=Side.CREDIT, amount=Decimal("2.999"), narration="tax"),
+        ],
+        extensions={"x_salesperson": "J. Doe"},
+    ),
+}
+
+
+def _all_fields(model: type[BaseModel], seen: set[type] | None = None) -> dict[str, type[BaseModel]]:
+    """Every field name in *model* and the models nested in it, mapped to the model that owns it."""
+    seen = seen if seen is not None else set()
+    if model in seen:
+        return {}
+    seen.add(model)
+    out = dict.fromkeys(model.model_fields, model)
+    for info in model.model_fields.values():
+        for nested in _models_in(info.annotation):
+            out.update({k: v for k, v in _all_fields(nested, seen).items() if k not in out})
+    return out
+
+
+def _models_in(annotation: object) -> list[type[BaseModel]]:
+    found: list[type[BaseModel]] = []
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        found.append(annotation)
+    for arg in getattr(annotation, "__args__", ()) or ():
+        found.extend(_models_in(arg))
+    return found
+
+
+# ── the shapes ────────────────────────────────────────────
+
+
+def test_every_record_shape_round_trips():
+    assert set(EXAMPLES) == set(RECORD_KINDS) == set(RECORD_SHAPES), "one example for each of the six kinds"
+
+    for kind, record in EXAMPLES.items():
+        shape = RECORD_SHAPES[kind]
+        assert type(record) is shape and record.kind == kind
+
+        # The example sets every field of its shape, so the round trip is over all of them.
+        unset = sorted(set(shape.model_fields) - record.model_fields_set - {"kind"})
+        assert not unset, f"{kind}: the example leaves {unset} at their defaults, so the round trip proves less"
+
+        text = record.model_dump_json()
+        back = shape.model_validate_json(text)
+        assert back == record, kind
+        assert back.extensions == record.extensions and back.extensions, f"{kind}: extensions were carried"
+        assert back.source_ref == record.source_ref
+
+        # Through plain JSON and the kind-keyed parser too: what a queue or a file would hold.
+        assert parse_record(json.loads(text)) == record, kind
+        # Amounts keep their precision as text, never as a float.
+        assert "e-" not in text.lower()
+
+    assert EXAMPLES["voucher"].lines[0].extensions == {"x_batch": "B7"}
+    assert json.loads(EXAMPLES["item"].model_dump_json())["sales_price"] == "19.995"
+
+    # A field the shape does not know is refused by name, not dropped: it belongs in extensions.
+    with pytest.raises(ValidationError, match="favourite_colour"):
+        CustomerRecord(source_ref="c-1", name="X", favourite_colour="teal")
+    with pytest.raises(ValueError, match="unknown record kind"):
+        parse_record({"kind": "budget", "source_ref": "b-1"})
+    # Every record says where it came from.
+    with pytest.raises(ValidationError):
+        LedgerRecord(source_ref="", name="Sales", nature=LedgerNature.INCOME)
+
+
+def test_an_unbalanced_voucher_is_refused():
+    def voucher(currency: str, *postings: tuple[str, str]) -> VoucherRecord:
+        return VoucherRecord(
+            source_ref="v-1",
+            voucher_type=VoucherType.JOURNAL,
+            date=dt.date(2026, 11, 11),
+            currency=currency,
+            postings=[
+                Posting(ledger=f"led-{i}", side=Side(side), amount=Decimal(amount))
+                for i, (side, amount) in enumerate(postings)
+            ],
+        )
+
+    # Balanced to the minor unit: accepted. Two places by default, three for a three-decimal currency.
+    voucher("USD", ("debit", "100.00"), ("credit", "60.00"), ("credit", "40.00"))
+    voucher("KWD", ("debit", "62.984"), ("credit", "59.985"), ("credit", "2.999"))
+    voucher("", ("debit", "10"), ("credit", "10.00"))
+    # Three thirds against their total: each side is summed exactly, then rounded once.
+    voucher("USD", ("debit", "33.333333"), ("debit", "33.333333"), ("debit", "33.333334"), ("credit", "100.00"))
+
+    # Out by one minor unit: refused, and the message says by how much.
+    with pytest.raises(ValidationError, match=r"does not balance: debits 100\.00 != credits 99\.99"):
+        voucher("USD", ("debit", "100.00"), ("credit", "99.99"))
+    # A difference a two-decimal currency cannot see is one a three-decimal currency can.
+    voucher("USD", ("debit", "10.001"), ("credit", "10.00"))
+    with pytest.raises(ValidationError, match="does not balance"):
+        voucher("KWD", ("debit", "10.001"), ("credit", "10.000"))
+    # A zero-decimal currency balances in whole units.
+    with pytest.raises(ValidationError, match="does not balance"):
+        voucher("JPY", ("debit", "1000"), ("credit", "999"))
+
+    # One-sided, single or empty: not a voucher.
+    with pytest.raises(ValidationError, match="does not balance"):
+        voucher("USD", ("debit", "50"), ("debit", "50"))
+    with pytest.raises(ValidationError, match="at least two"):
+        voucher("USD", ("debit", "50"))
+    with pytest.raises(ValidationError, match="at least two"):
+        voucher("USD")
+    # A posting is a positive amount on one side; a negative debit is a credit, and says so.
+    with pytest.raises(ValidationError):
+        Posting(ledger="led-1", side=Side.DEBIT, amount=Decimal("-5"))
+    with pytest.raises(ValidationError):
+        Posting(ledger="led-1", side=Side.DEBIT, amount=Decimal("0"))
+
+
+def test_record_shapes_carry_no_jurisdiction_vocabulary():
+    """No field, enum value or kind names an invoicing network, a country or a tax regime."""
+    banned = re.compile(
+        r"peppol|pint|ubl|\bbt\d|einvoic|e_invoic|zatca|\bfta\b|"
+        r"\bvat\b|\bgst\b|gstin|\btrn\b|\btin\b|\bpan\b|\bhsn\b|\bsac\b|\bein\b|\babn\b|"
+        r"\buae\b|\bksa\b|emirat|saudi|oman|india|bahrain|kuwait|qatar|\beu\b|europe",
+        re.IGNORECASE,
+    )
+    words: dict[str, str] = {}
+    for kind, shape in RECORD_SHAPES.items():
+        words[kind] = "a record kind"
+        for name, owner in _all_fields(shape).items():
+            words[name] = f"a field of {owner.__name__}"
+    for model in (RawRecord, WriteKey, WriteResult, RecordRef):
+        for name in model.model_fields:
+            words[name] = f"a field of {model.__name__}"
+    for enum in (Side, LedgerNature, VoucherType):
+        for member in enum:
+            words[member.value] = f"a value of {enum.__name__}"
+    for flag in (BOOKS_READ, BOOKS_WRITE, BOOKS_NO_LOOKUP):
+        words[flag] = "a capability flag"
+
+    assert len(words) > 60, "the sweep found too few names to prove anything"
+    named = {word: where for word, where in words.items() if banned.search(word.replace("_", " "))}
+    assert not named, f"record shapes name a jurisdiction or a network: {named}"
+
+    # The sweep can fail: these are words it must catch.
+    for word in ("vat_number", "gstin", "peppol_id", "trn", "emirate", "bt25_ref"):
+        assert banned.search(word.replace("_", " ")), word
+
+    # A tax registration is a pair as the ERP holds it; a tax code's kind is the ERP's own word.
+    assert set(TaxRegistration.model_fields) == {"scheme", "value"}
+    assert TaxCodeRecord.model_fields["tax_kind"].annotation is str
+    # The module's own prose names none either (its docstring says what it leaves out, in general terms).
+    source = (records.__file__ and open(records.__file__, encoding="utf-8").read()) or ""
+    assert not re.search(r"peppol|\bvat\b|\bgst\b|\btrn\b|\buae\b", source, re.IGNORECASE)
+
+
+# ── the adapter ───────────────────────────────────────────
+
+
+def test_base_adapter_supports_no_book_kind():
+    adapter = _Stub()
+    assert BOOKS_READ not in adapter.capabilities and BOOKS_WRITE not in adapter.capabilities
+    assert BaseERPAdapter.books_read_kinds == frozenset() == BaseERPAdapter.books_write_kinds
+
+    for kind in (*RECORD_KINDS, "budget"):
+        assert not adapter.reads_records(kind) and not adapter.writes_records(kind)
+        with pytest.raises(UnsupportedRecordKind) as refused:
+            adapter.read_records(kind)
+        assert refused.value.kind == kind and refused.value.direction == "read" and "acme" in str(refused.value)
+
+    for kind, record in EXAMPLES.items():
+        result = adapter.write_record(record, WriteKey.of("elsewhere", record))
+        assert not result.ok and result.reason == REFUSED_UNSUPPORTED_KIND and result.erp_id is None, kind
+        assert kind in result.detail and "acme" in result.detail
+
+    # A connector that names a kind without the flag does not read it: the flag and the kind, both.
+    class _KindOnly(_Stub):
+        books_read_kinds = frozenset({"customer"})
+
+    assert not _KindOnly().reads_records("customer")
+
+
+class _Ledgerbook(_Stub):
+    """An in-test connector that reads and writes books, with lookup by external reference."""
+
+    connector_type = "ledgerbook"
+    capabilities = (FETCH, NORMALISE, BOOKS_READ, BOOKS_WRITE)
+    books_read_kinds = frozenset({"customer", "ledger"})
+    books_write_kinds = frozenset({"customer", "ledger", "voucher"})
+
+    def __init__(self) -> None:
+        self.erp: dict[str, dict] = {}  # erp id -> stored row
+        self.by_reference: dict[str, str] = {}  # external reference -> erp id
+        self.creates = 0
+
+    def read_records(self, kind, *, since=None):
+        if not self.reads_records(kind):
+            raise UnsupportedRecordKind(self.connector_type, kind, "read")
+        for erp_id, row in self.erp.items():
+            if row["kind"] == kind:
+                yield RawRecord(
+                    kind=kind,
+                    source_connector=self.connector_type,
+                    erp_id=erp_id,
+                    data=dict(row["data"]),
+                    fetched_at=dt.datetime(2026, 11, 11, tzinfo=dt.UTC),
+                )
+
+    def write_record(self, record, key):
+        if not self.writes_records(record.kind):
+            return WriteResult.refused(REFUSED_UNSUPPORTED_KIND, f"ledgerbook does not write {record.kind!r} records")
+        # Found by the reference stored with it: the earlier attempt's id, never a second record.
+        existing = self.by_reference.get(key.as_reference())
+        if existing is not None:
+            return WriteResult.written(existing, created=False)
+        if isinstance(record, VoucherRecord):
+            held = {(row["kind"], row["source_ref"]) for row in self.erp.values()}
+            needs = [RecordRef(kind="ledger", source_ref=p.ledger) for p in record.postings]
+            if record.party:
+                needs.append(RecordRef(kind="customer", source_ref=record.party))
+            missing = [n for n in needs if (n.kind, n.source_ref) not in held]
+            if missing:
+                return WriteResult.missing_dependency(*missing)
+        self.creates += 1
+        erp_id = f"LB-{self.creates:04d}"
+        self.erp[erp_id] = {
+            "kind": record.kind,
+            "source_ref": record.source_ref,
+            "data": record.model_dump(mode="json"),
+        }
+        self.by_reference[key.as_reference()] = erp_id
+        return WriteResult.written(erp_id)
+
+
+def test_writing_twice_creates_one_record():
+    target = _Ledgerbook()
+    customer = EXAMPLES["customer"]
+    key = WriteKey.of("source_erp", customer)
+    assert key == WriteKey(source_connector="source_erp", kind="customer", source_ref="cust-42")
+    assert key.as_reference() == "source_erp:customer:cust-42"
+
+    first = target.write_record(customer, key)
+    second = target.write_record(customer, key)
+    assert first.ok and first.created and second.ok and not second.created
+    assert first.erp_id == second.erp_id == "LB-0001"
+    assert target.creates == 1 and len(target.erp) == 1, "one record in the target, however many times it is sent"
+
+    # The key is the whole identity: the same id from another source, or as another kind, is another record.
+    other_source = target.write_record(customer, WriteKey.of("another_erp", customer))
+    assert other_source.created and other_source.erp_id != first.erp_id
+    ledger = LedgerRecord(source_ref="cust-42", name="A ledger that shares the id", nature=LedgerNature.ASSET)
+    assert target.write_record(ledger, WriteKey.of("source_erp", ledger)).created
+    assert target.creates == 3
+
+    # What was written reads back raw, under its kind, with nothing dropped.
+    read = list(target.read_records("customer"))
+    assert [r.erp_id for r in read] == ["LB-0001", "LB-0002"] and all(r.kind == "customer" for r in read)
+    assert read[0].data["extensions"] == {"x_region_manager": "R. Lee"}
+    with pytest.raises(UnsupportedRecordKind):
+        list(target.read_records("voucher"))  # written, but this connector does not read vouchers
+
+    # A kind the connector does not write is refused as data, and creates nothing.
+    refused = target.write_record(EXAMPLES["item"], WriteKey.of("source_erp", EXAMPLES["item"]))
+    assert not refused.ok and refused.reason == REFUSED_UNSUPPORTED_KIND and target.creates == 3
+
+
+def test_a_missing_dependency_is_a_refusal_that_names_it():
+    """The contract does not order writes. A record sent before what it needs is refused, by name."""
+    target = _Ledgerbook()
+    voucher = VoucherRecord(
+        source_ref="v-9",
+        voucher_type=VoucherType.RECEIPT,
+        date=dt.date(2026, 11, 11),
+        party="cust-42",
+        postings=[
+            Posting(ledger="led-bank", side=Side.DEBIT, amount=Decimal("10")),
+            Posting(ledger="led-receivable", side=Side.CREDIT, amount=Decimal("10")),
+        ],
+    )
+    key = WriteKey.of("source_erp", voucher)
+
+    refused = target.write_record(voucher, key)
+    assert not refused.ok and refused.reason == REFUSED_MISSING_DEPENDENCY and refused.erp_id is None
+    assert {(m.kind, m.source_ref) for m in refused.missing} == {
+        ("ledger", "led-bank"),
+        ("ledger", "led-receivable"),
+        ("customer", "cust-42"),
+    }
+    assert "led-bank" in refused.detail and target.creates == 0, "a refused write creates nothing"
+
+    # The caller writes what was named, then the same write goes through.
+    for needed in refused.missing:
+        record = (
+            LedgerRecord(source_ref=needed.source_ref, name=needed.source_ref, nature=LedgerNature.ASSET)
+            if needed.kind == "ledger"
+            else CustomerRecord(source_ref=needed.source_ref, name="Northwind Traders")
+        )
+        assert target.write_record(record, WriteKey.of("source_erp", record)).ok
+    written = target.write_record(voucher, key)
+    assert written.ok and written.created
+    assert target.write_record(voucher, key).erp_id == written.erp_id
+
+    # A result is one thing or the other.
+    with pytest.raises(ValidationError, match="carries the id"):
+        WriteResult(ok=True)
+    with pytest.raises(ValidationError, match="says why"):
+        WriteResult(ok=False)
+    with pytest.raises(ValidationError, match="created nothing"):
+        WriteResult(ok=False, reason="refused_by_erp", erp_id="X-1")
+
+
+def test_a_raw_record_is_the_erps_own():
+    raw = RawRecord(
+        kind="ledger",
+        source_connector="ledgerbook",
+        erp_id="42",
+        data={"NAME": "Sales", "PARENT": "Income", "custom": {"UDF_1": None}},
+        fetched_at=dt.datetime(2026, 11, 11, 9, 30, tzinfo=dt.UTC),
+    )
+    assert RawRecord.model_validate_json(raw.model_dump_json()) == raw
+    assert raw.data["custom"] == {"UDF_1": None}, "nothing guessed, nothing dropped"
+    with pytest.raises(ValidationError, match="unknown record kind"):
+        RawRecord(kind="budget", source_connector="x", erp_id="1", fetched_at=dt.datetime(2026, 1, 1, tzinfo=dt.UTC))
+
+
+# ── the gate ──────────────────────────────────────────────
+
+
+def test_books_flags_must_match_the_methods():
+    def result(adapter: type, check: str):
+        report = check_connector(GateHost(_registry(adapter)), adapter.connector_type)
+        return next(r for r in report.results if r.id == check)
+
+    assert {"books_read", "books_write"} <= set(ALL_CHECK_IDS) and {"books_read", "books_write"} <= set(
+        CHECK_DESCRIPTIONS
+    )
+
+    # Declares none of it: passes both. Declares all of it: passes both.
+    for adapter in (_Stub, _Ledgerbook):
+        for check in ("books_read", "books_write"):
+            r = result(adapter, check)
+            assert r.passed and r.level == ADOPTION, (adapter.__name__, check, r.detail)
+
+    class _FlagNoMethod(_Stub):
+        connector_type = "flag_no_method"
+        capabilities = (FETCH, NORMALISE, BOOKS_WRITE, BOOKS_READ)
+        books_write_kinds = frozenset({"customer"})
+        books_read_kinds = frozenset({"customer"})
+
+    class _MethodNoFlag(_Stub):
+        connector_type = "method_no_flag"
+
+        def read_records(self, kind, *, since=None):
+            yield from ()
+
+        def write_record(self, record, key):
+            return WriteResult.written("1")
+
+    class _FlagNoKinds(_Ledgerbook):
+        connector_type = "flag_no_kinds"
+        books_read_kinds = frozenset()
+        books_write_kinds = frozenset()
+
+    class _UnknownKind(_Ledgerbook):
+        connector_type = "unknown_kind"
+        books_read_kinds = frozenset({"customer", "budget"})
+        books_write_kinds = frozenset({"payroll"})
+
+    for adapter, read_says, write_says in (
+        (_FlagNoMethod, "read_records overridden=False", "write_record overridden=False"),
+        (_MethodNoFlag, "BOOKS_READ declared=False", "BOOKS_WRITE declared=False"),
+        (_FlagNoKinds, "books_read_kinds=[]", "books_write_kinds=[]"),
+        (_UnknownKind, "unknown kinds ['budget']", "unknown kinds ['payroll']"),
+    ):
+        read, write = result(adapter, "books_read"), result(adapter, "books_write")
+        assert not read.passed and read_says in read.detail, (adapter.__name__, read.detail)
+        assert not write.passed and write_says in write.detail, (adapter.__name__, write.detail)
+
+    # "Cannot look a record up" is a statement about writes: it needs BOOKS_WRITE.
+    class _NoLookupNoWrite(_Stub):
+        connector_type = "no_lookup_no_write"
+        capabilities = (FETCH, NORMALISE, BOOKS_NO_LOOKUP)
+
+    class _NoLookup(_Ledgerbook):
+        connector_type = "no_lookup"
+        capabilities = (*_Ledgerbook.capabilities, BOOKS_NO_LOOKUP)
+
+    assert "BOOKS_NO_LOOKUP declared without BOOKS_WRITE" in result(_NoLookupNoWrite, "books_write").detail
+    assert result(_NoLookup, "books_write").passed
+
+    # These are adoption checks: a connector that fails one still passes the baseline,
+    # and fails outright only once the host says it graduated the check.
+    registry = _registry(_FlagNoMethod)
+    assert check_connector(GateHost(registry), "flag_no_method").baseline_ok
+    ratcheted = GateHost(registry, graduated=lambda: {"flag_no_method": frozenset({"books_write"})})
+    assert [r.id for r in check_connector(ratcheted, "flag_no_method").graduated_regressions()] == ["books_write"]

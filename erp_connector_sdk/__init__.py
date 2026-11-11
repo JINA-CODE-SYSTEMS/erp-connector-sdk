@@ -1,0 +1,34 @@
+"""The connector SDK: the contract every ERP connector is built on (#3960, #3961).
+
+A connector talks to one ERP and knows nothing about what its output is used
+for. This package is everything it may depend on:
+
+* :mod:`erp_connector_sdk.invoice` - ``NormalisedInvoice``, the raw ERP document
+  in a standard shape;
+* :mod:`erp_connector_sdk.capabilities` - the flags a connector declares;
+* :mod:`erp_connector_sdk.types` - health, status and error payloads, entity and
+  field metadata;
+* :mod:`erp_connector_sdk.auth` - the authenticated session and the auth base;
+* :mod:`erp_connector_sdk.versions` - declared source-system versions;
+* :mod:`erp_connector_sdk.hunt` - what a connector can ask its ERP for directly;
+* :mod:`erp_connector_sdk.records` - whole books: the raw record a connector reads and the six
+  typed records it writes (customers, suppliers, items, ledgers, tax codes, vouchers);
+* :mod:`erp_connector_sdk.adapter` - ``BaseERPAdapter``, the class every connector extends;
+* :mod:`erp_connector_sdk.normaliser` - ``BaseNormaliser``, the class every normaliser extends;
+* :mod:`erp_connector_sdk.review_flags` - how a connector says a person must look at something;
+* :mod:`erp_connector_sdk.money` and :mod:`erp_connector_sdk.currency` - amounts at the ERP's
+  own precision, and the ISO 4217 minor units;
+* :mod:`erp_connector_sdk.manifest` and :mod:`erp_connector_sdk.registry` - how a connector
+  declares what it is and does, and the registry a host keeps those declarations in;
+* :mod:`erp_connector_sdk.conformance` - the gate every connector is held to, its fixture
+  library and its readiness evidence. A connector author runs it against their own package;
+* :mod:`erp_connector_sdk.host` - ports: what a connector hands to whatever hosts it;
+* :mod:`erp_connector_sdk.toolkit` - helpers for reaching an ERP: TLS-pinned HTTP, OAuth2.
+
+THE BOUNDARY. This package imports no web framework and no task queue, directly
+or through a chain, and nothing from whatever product hosts it. The import
+contract in ``pyproject.toml`` holds the first half and ``tests/test_boundary.py``
+proves the runtime half in a fresh interpreter. A fact only a host knows (a
+database row, a setting) reaches this package through an argument or a port the
+host installs, never through an import here.
+"""

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Refuses a push unless lint, the import contract and the tests pass.
+# There are no Actions workflows in this repository: this hook is the gate.
+# Install once per clone: ./hooks/install.sh
+set -e
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+PY="${SDK_PYTHON:-$ROOT/.venv/bin/python}"
+if [ ! -x "$PY" ]; then
+    echo "pre-push: no interpreter at $PY. Create the environment (see README.md) or set SDK_PYTHON." >&2
+    exit 1
+fi
+BIN="$(dirname "$PY")"
+echo "pre-push: ruff check";        "$BIN/ruff" check .
+echo "pre-push: ruff format";       "$BIN/ruff" format --check .
+echo "pre-push: import contract";   "$BIN/lint-imports" --config pyproject.toml
+echo "pre-push: tests";             "$PY" -m pytest -q
+echo "pre-push: all green"
