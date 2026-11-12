@@ -169,3 +169,16 @@ def test_the_recorder_is_read_when_called_not_when_imported(no_host):
         host.install_version_recorder(before)
 
     assert calls == [("conn-late", "18.0")]
+
+
+def test_the_poll_skip_signal_is_the_sdks():
+    """A connector that skips a tick on purpose says so with the SDK's own signal (#3191, #3975)."""
+    from erp_connector_sdk import adapter as sdk_adapter
+    from erp_connector_sdk.adapter import PollSkipped
+
+    assert PollSkipped.__module__ == "erp_connector_sdk.adapter"
+    skipped = PollSkipped("lock_held")
+    assert (skipped.reason, str(skipped)) == ("lock_held", "lock_held")
+    # A signal, not an error a broad handler for failures should take for one of its own kinds.
+    assert isinstance(skipped, Exception) and not isinstance(skipped, RuntimeError | ValueError | LookupError)
+    assert "host must not move its cursor" in (sdk_adapter.PollSkipped.__doc__ or "")

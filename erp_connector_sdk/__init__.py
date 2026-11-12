@@ -13,6 +13,10 @@ for. This package is everything it may depend on:
 * :mod:`erp_connector_sdk.hunt` - what a connector can ask its ERP for directly;
 * :mod:`erp_connector_sdk.records` - whole books: the raw record a connector reads and the six
   typed records it writes (customers, suppliers, items, ledgers, tax codes, vouchers);
+* :mod:`erp_connector_sdk.bills` - booking a received purchase document: ``BaseBillWriter`` and the
+  resolved ``PurchaseVoucher`` it is handed;
+* :mod:`erp_connector_sdk.webhooks` - what a connector supplies to receive its ERP's webhooks;
+* :mod:`erp_connector_sdk.agent_protocol` - the wire between an edge agent and its gateway;
 * :mod:`erp_connector_sdk.adapter` - ``BaseERPAdapter``, the class every connector extends;
 * :mod:`erp_connector_sdk.normaliser` - ``BaseNormaliser``, the class every normaliser extends;
 * :mod:`erp_connector_sdk.review_flags` - how a connector says a person must look at something;

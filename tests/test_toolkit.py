@@ -267,3 +267,29 @@ def test_the_toolkit_loads_without_django():
     assert out.returncode == 0, out.stderr
     result = json.loads(out.stdout.strip().splitlines()[-1])
     assert result == {"bad": [], "store": True}
+
+
+def test_country_code_reads_names_aliases_and_codes():
+    """A country as an ERP holds it, read as alpha-2. The mapping engine's transform is the same function."""
+    from erp_connector_sdk.toolkit.countries import COUNTRY_ALIASES, country_code
+
+    reads = {
+        "United Arab Emirates": "AE",
+        "  united arab emirates ": "AE",
+        "UAE": "AE",
+        "uk": "GB",
+        "Deutschland": "DE",
+        "Türkiye": "TR",
+        "ARE": "AE",
+        "276": "DE",
+        276: "DE",
+        "ae": "AE",
+        "NL": "NL",
+        "Netherlands": "NL",
+        "Germany": "DE",  # never the first two letters: that is Georgia
+    }
+    for value, code in reads.items():
+        assert country_code(value) == code, value
+    for nothing in (None, "", "   ", "Atlantis", "ZZ9"):
+        assert country_code(nothing) is None, nothing
+    assert all(country_code(alias) == code for alias, code in COUNTRY_ALIASES.items())

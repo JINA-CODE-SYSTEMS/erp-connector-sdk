@@ -80,6 +80,27 @@ logger = logging.getLogger(__name__)
 # ── BaseERPAdapter ABC ───────────────────────────────────
 
 
+class PollSkipped(Exception):  # noqa: N818 — a signal, not an error; "Skipped" is what the caller acts on
+    """An adapter declined this tick without asking the ERP anything (#3191).
+
+    Raise it from ``fetch_invoices_since`` when the tick is skipped on purpose:
+    an adaptive-backoff floor, a lock another poller holds. It is neither of
+    the two outcomes a host otherwise knows:
+
+    * not a **failure**: the ERP was not asked, so it is not disconnected;
+    * not a **fetch**: nothing was read, so the host must not move its cursor.
+
+    Returning ``[]`` instead looks exactly like a successful empty fetch, and
+    a host then advances its cursor past every document finalised while the
+    adapter was skipping. That is how one connector lost invoices after an
+    outage (#3191).
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class BaseERPAdapter(abc.ABC):
     """
     Abstract base for all ERP connectors.

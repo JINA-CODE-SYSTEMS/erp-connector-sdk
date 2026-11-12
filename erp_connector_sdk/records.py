@@ -140,6 +140,10 @@ class Address(_Part):
     postal_code: str = ""
     country: str = ""
 
+    def line(self, position: int) -> str:
+        """The street line at *position*, counted from one. Empty when the address has no such line."""
+        return self.lines[position - 1] if 0 < position <= len(self.lines) else ""
+
 
 class Contact(_Part):
     name: str = ""

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "erp-connector-sdk"
-version = "0.1.0"
+version = "0.2.0"
 description = "The contract an ERP connector is built on: the normalised invoice, the adapter and normaliser bases, the manifest, the conformance gate and a toolkit for reaching an ERP."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -20,6 +20,8 @@ dependencies = [
 [project.optional-dependencies]
 # Recorded-cassette fixtures (FixtureLibrary.versioned_vcr) import vcrpy lazily.
 cassettes = ["vcrpy>=6.0.0"]
+# toolkit.countries reads the ISO 3166-1 lists; it imports pycountry when first used.
+countries = ["pycountry>=24.6"]
 dev = [
     "pytest>=8",
     "ruff>=0.6",
@@ -28,6 +30,7 @@ dev = [
     "build>=1.2",
     "hatchling>=1.25",
     "vcrpy>=6.0.0",
+    "pycountry>=24.6",
     "types-requests",
     "types-jsonschema",
 ]
