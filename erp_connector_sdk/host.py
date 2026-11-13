@@ -29,6 +29,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
@@ -1118,6 +1119,84 @@ def connection_setting(connection_id: str, name: str, default: Any = None) -> An
     return _connection_setting_reader(connection_id, name, default)
 
 
+# ── what a memo declares, and what rate a tax category carries (#3977) ───
+# Two things a connector's own output depends on and it does not know.
+#
+# An ERP with no field for a tax fact leaves its users to write the fact in a
+# memo. Which words count as a declaration, and when a sentence that contains
+# them is a denial, is the host's convention. The connector knows where its
+# ERP's memos are and asks what one declares.
+#
+# An ERP that states no tax per line leaves the connector to work it out from
+# the line's tax category. The percentage a category carries is a fact about
+# the seller's country, which a connector does not hold.
+
+#: ``reader(what, text)`` answers ``True`` when *text* declares *what*, else ``None``.
+DeclarationReader = Callable[[str, str], "bool | None"]
+
+
+def _nobody_reads_memos(what: str, text: str) -> bool | None:
+    """The default: no host, so no memo declares anything."""
+    return None
+
+
+_declaration_reader: DeclarationReader = _nobody_reads_memos
+
+
+def install_declaration_reader(reader: DeclarationReader) -> None:
+    """Make *reader* the host's way of saying what a memo declares."""
+    global _declaration_reader  # noqa: PLW0603 — the port IS this one module-level slot
+    _declaration_reader = reader
+
+
+def reset_declaration_reader() -> None:
+    """Back to "no memo declares anything". For a test that installed its own."""
+    install_declaration_reader(_nobody_reads_memos)
+
+
+def declared(what: str, text: str | None) -> bool | None:
+    """Whether free *text* declares *what* (``"reverse_charge"``), as the host reads it. Asked at call time.
+
+    ``True`` on a declaration. ``None`` when the text says nothing the host
+    recognises, when the host does not know *what*, or when there is no host.
+    Silence is not a denial, so a careful host never answers ``False`` from
+    the absence of words.
+    """
+    return _declaration_reader(what, text or "")
+
+
+#: ``source(country, category)`` answers the percentage, else ``None`` when the host has none on record.
+TaxRateSource = Callable[["str | None", "str | None"], "Decimal | None"]
+
+
+def _no_rate_on_record(country: str | None, category: str | None) -> Decimal | None:
+    """The default: no host, so no category has a rate. The caller flags it and guesses nothing."""
+    return None
+
+
+_tax_rate_source: TaxRateSource = _no_rate_on_record
+
+
+def install_tax_rate_source(source: TaxRateSource) -> None:
+    """Make *source* the host's way of saying what rate a tax category carries in a country."""
+    global _tax_rate_source  # noqa: PLW0603 — the port IS this one module-level slot
+    _tax_rate_source = source
+
+
+def reset_tax_rate_source() -> None:
+    """Back to "no rate on record". For a test that installed its own."""
+    install_tax_rate_source(_no_rate_on_record)
+
+
+def tax_rate(country: str | None, category: str | None) -> Decimal | None:
+    """The rate, in percent, tax *category* carries for a seller in *country*. Asked at call time.
+
+    ``None`` when the host has no rate on record for it, or there is no host:
+    the caller leaves the amount empty and flags it, never borrows a rate.
+    """
+    return _tax_rate_source(country, category)
+
+
 __all__ = [
     "AgentAdvertiser",
     "AgentCommander",
@@ -1133,6 +1212,7 @@ __all__ = [
     "CursorMerge",
     "CursorStore",
     "CursorStoreProvider",
+    "DeclarationReader",
     "DocumentHolder",
     "HeldDocument",
     "InProcessCache",
@@ -1150,6 +1230,7 @@ __all__ = [
     "PartyResolver",
     "SelfDelivery",
     "SelfDeliveryJudge",
+    "TaxRateSource",
     "VersionRecorder",
     "WritebackAuditor",
     "agent_capabilities",
@@ -1159,6 +1240,7 @@ __all__ = [
     "config",
     "connection_setting",
     "cursor_store",
+    "declared",
     "held_document",
     "install_agent_advertiser",
     "install_agent_commander",
@@ -1170,6 +1252,7 @@ __all__ = [
     "install_credential_keeper",
     "install_credential_setter",
     "install_cursor_store",
+    "install_declaration_reader",
     "install_document_holder",
     "install_list_store",
     "install_lock_factory",
@@ -1177,6 +1260,7 @@ __all__ = [
     "install_outbound_router",
     "install_party_resolver",
     "install_self_delivery_judge",
+    "install_tax_rate_source",
     "install_version_recorder",
     "install_writeback_auditor",
     "keep_credential",
@@ -1196,6 +1280,7 @@ __all__ = [
     "reset_credential_keeper",
     "reset_credential_setter",
     "reset_cursor_store",
+    "reset_declaration_reader",
     "reset_document_holder",
     "reset_list_store",
     "reset_lock_factory",
@@ -1203,10 +1288,12 @@ __all__ = [
     "reset_outbound_router",
     "reset_party_resolver",
     "reset_self_delivery_judge",
+    "reset_tax_rate_source",
     "reset_version_recorder",
     "reset_writeback_auditor",
     "self_delivery",
     "stored_connection",
+    "tax_rate",
     "version_recorder",
     "writeback_attempted",
 ]

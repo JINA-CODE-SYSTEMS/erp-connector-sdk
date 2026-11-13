@@ -36,6 +36,7 @@ def no_host() -> Iterator[None]:
     party_resolver = host._party_resolver
     connection_finder = host._connection_finder
     setting_reader = host._connection_setting_reader
+    declaration_reader, tax_rate_source = host._declaration_reader, host._tax_rate_source
     host.reset_cache()
     host.reset_cursor_store()
     host.reset_lock_factory()
@@ -54,6 +55,8 @@ def no_host() -> Iterator[None]:
     host.reset_party_resolver()
     host.reset_connection_finder()
     host.reset_connection_setting_reader()
+    host.reset_declaration_reader()
+    host.reset_tax_rate_source()
     try:
         yield
     finally:
@@ -75,6 +78,8 @@ def no_host() -> Iterator[None]:
         host.install_party_resolver(party_resolver)
         host.install_connection_finder(connection_finder)
         host.install_connection_setting_reader(setting_reader)
+        host.install_declaration_reader(declaration_reader)
+        host.install_tax_rate_source(tax_rate_source)
 
 
 def test_the_default_cache_keeps_and_expires():
@@ -676,6 +681,56 @@ def test_nothing_else_delivers_until_a_host_judges(no_host):
 
     host.reset_self_delivery_judge()
     assert host.self_delivery("example", {"registered": True}).may_dispatch is True
+
+
+# ── what a memo declares, and a tax category's rate (#3977) ──
+
+
+def test_nobody_reads_memos_or_knows_rates_until_a_host_does(no_host):
+    from decimal import Decimal
+
+    # No host: no memo declares anything, and no category has a rate. Never a guess.
+    assert host.declared("reverse_charge", "[RC] import service") is None
+    assert host.declared("reverse_charge", None) is None
+    assert host.tax_rate("AE", "S") is None
+    assert host.tax_rate(None, None) is None
+
+    read: list[tuple[str, str]] = []
+    asked: list[tuple[str | None, str | None]] = []
+
+    def reader(what, text):
+        read.append((what, text))
+        return True if "[RC]" in text else None
+
+    def rates(country, category):
+        asked.append((country, category))
+        return Decimal("15.00") if (country, category) == ("SA", "S") else None
+
+    host.install_declaration_reader(reader)
+    host.install_declaration_reader(reader)  # installing twice changes nothing
+    host.install_tax_rate_source(rates)
+    assert host.declared("reverse_charge", "[RC] import service") is True
+    assert host.declared("reverse_charge", "an ordinary memo") is None
+    # A missing memo is handed over as empty text, so a reader never meets ``None``.
+    assert host.declared("self_billing", None) is None
+    assert read == [
+        ("reverse_charge", "[RC] import service"),
+        ("reverse_charge", "an ordinary memo"),
+        ("self_billing", ""),
+    ]
+    # The rate comes back exactly as the host gave it, and the question is passed on as asked.
+    assert host.tax_rate("SA", "S") == Decimal("15.00")
+    assert host.tax_rate("", "S") is None
+    assert asked == [("SA", "S"), ("", "S")]
+
+    # The host is asked at call time: a later host answers the next call.
+    host.install_declaration_reader(lambda what, text: True)
+    assert host.declared("reverse_charge", "an ordinary memo") is True
+
+    host.reset_declaration_reader()
+    host.reset_tax_rate_source()
+    assert host.declared("reverse_charge", "[RC]") is None
+    assert host.tax_rate("SA", "S") is None
 
 
 # ── a command for an edge agent (#3979) ───────────────────
