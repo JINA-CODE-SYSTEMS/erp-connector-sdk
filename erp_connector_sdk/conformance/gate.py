@@ -106,6 +106,12 @@ class GateHost:
     #: The fixture library to read, if the host keeps its own; by default one is
     #: made over :attr:`registry`.
     fixtures: FixtureLibrary | None = None
+    #: Where the host keeps one connector's production-readiness evidence and the adopter
+    #: that wrote it (:class:`fprod.ReadinessFiles`), asked by connector code. Both are the
+    #: host's: the adopter runs the connector through the host's own pipeline. ``None`` (the
+    #: hook, or its answer for a code) = beside the connector's adapter, which is right while
+    #: connector and host share a repository and wrong once the connector is an installed package.
+    readiness_files: Callable[[str], fprod.ReadinessFiles | None] | None = None
 
 
 # ── Scope ────────────────────────────────────────────────────────────
@@ -197,6 +203,15 @@ def _sub_app_dir(adapter_cls: type) -> Path:
     return Path(inspect.getfile(adapter_cls)).resolve().parent
 
 
+def _readiness_files(host: GateHost, code: str, adapter_cls: type) -> fprod.ReadinessFiles:
+    """The two files *code*'s readiness is read from: the host's answer, else beside the adapter."""
+    if host.readiness_files is not None:
+        answered = host.readiness_files(code)
+        if answered is not None:
+            return answered
+    return fprod.ReadinessFiles.beside(_sub_app_dir(adapter_cls))
+
+
 def erp_connector_codes(host: GateHost) -> list[str]:
     """Registered connector slugs that are ERP sources (not transport-only)."""
     return [c for c in host.registry.registered_types if c not in transport_only(host)]
@@ -222,8 +237,9 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
         return report
     add("registered", BASELINE, True)
     if isinstance(adapter_cls, type):
-        report.fprod = fprod.read_checks(_sub_app_dir(adapter_cls))
-        report.readiness_checks = fprod.read_readiness_checks(_sub_app_dir(adapter_cls), host.platform_evidence)
+        files = _readiness_files(host, code, adapter_cls)
+        report.fprod = fprod.read_checks(files)
+        report.readiness_checks = fprod.read_readiness_checks(files, host.platform_evidence)
 
     # BASELINE
     is_sub = isinstance(adapter_cls, type) and issubclass(adapter_cls, BaseERPAdapter)
@@ -497,7 +513,7 @@ def readiness_checks_for(host: GateHost, code: str) -> dict[str, str]:
         return dict.fromkeys(fprod.READINESS_CHECKS, fprod.UNPROVEN)
     if not isinstance(adapter_cls, type):
         return dict.fromkeys(fprod.READINESS_CHECKS, fprod.UNPROVEN)
-    return fprod.read_readiness_checks(_sub_app_dir(adapter_cls), host.platform_evidence)
+    return fprod.read_readiness_checks(_readiness_files(host, code, adapter_cls), host.platform_evidence)
 
 
 def format_fprod_section(reports: list[ConformanceReport]) -> list[str]:

@@ -282,3 +282,50 @@ def test_a_fixture_library_reads_its_own_registry():
     registry = _registry(_Stub)
     check_connector(GateHost(registry, fixtures=_Counting(registry)), "acme")
     assert _Counting.asked == ["acme"]
+
+
+def test_a_host_says_where_it_keeps_readiness_evidence(tmp_path):
+    """A connector installed as a package has no host's test or evidence beside it; the host says where they are."""
+    from erp_connector_sdk.conformance.gate import readiness_checks_for
+
+    registry = _registry(_Stub)
+    met = {name: {"status": fprod.MET} for name in (*fprod.SCENARIOS, "F-PROD-04")}
+
+    # Beside the adapter there is nothing, so with no hook every check is unproven.
+    assert set(check_connector(GateHost(registry), "acme").fprod.values()) == {fprod.UNPROVEN}
+
+    # The host keeps the two files in its own tree, in any layout it likes.
+    evidence = tmp_path / "host" / "evidence" / "acme.json"
+    adopter = tmp_path / "host" / "tests" / "acme" / "test_production_readiness.py"
+    evidence.parent.mkdir(parents=True)
+    adopter.parent.mkdir(parents=True)
+    evidence.write_text(json.dumps({"scenarios": met}), encoding="utf-8")
+    files = fprod.ReadinessFiles(evidence=evidence, adopter=adopter)
+    asked: list[str] = []
+
+    def where(code: str) -> fprod.ReadinessFiles | None:
+        asked.append(code)
+        return files if code == "acme" else None
+
+    host = GateHost(registry, readiness_files=where)
+
+    # No adopter, no claim: evidence alone still proves nothing, wherever the host keeps it.
+    assert set(check_connector(host, "acme").fprod.values()) == {fprod.UNPROVEN}
+    assert fprod.has_adopter(files) is False
+
+    # With the adopter there, the host's evidence is what the gate reports, by both doors.
+    adopter.write_text("", encoding="utf-8")
+    report = check_connector(host, "acme")
+    assert report.fprod == dict.fromkeys(fprod.CHECKS, fprod.MET)
+    assert report.readiness_checks["F-PROD-04"] == fprod.MET
+    assert readiness_checks_for(host, "acme")["F-PROD-01"] == fprod.MET
+    assert "acme" in asked
+
+    # A code the host has no answer for falls back to beside the adapter, as with no hook.
+    silent = GateHost(registry, readiness_files=lambda code: None)
+    assert set(check_connector(silent, "acme").fprod.values()) == {fprod.UNPROVEN}
+
+    # The old layout is the same question asked with a directory.
+    app = _connector_with_evidence(tmp_path)
+    assert fprod.read_checks(app) == fprod.read_checks(fprod.ReadinessFiles.beside(app))
+    assert fprod.ReadinessFiles.beside(app).adopter == app / fprod.ADOPTER_RELPATH

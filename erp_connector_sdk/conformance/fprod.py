@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 MET = "met"
@@ -60,16 +61,43 @@ def evidence_path(sub_app_dir: Path) -> Path:
     return sub_app_dir / EVIDENCE_FILENAME
 
 
-def has_adopter(sub_app_dir: Path) -> bool:
-    return (sub_app_dir / ADOPTER_RELPATH).is_file()
+@dataclass(frozen=True)
+class ReadinessFiles:
+    """The two files one connector's readiness is read from: the evidence, and the adopter that wrote it.
+
+    Both are a HOST's: the adopter is a test that runs the connector through the host's real
+    pipeline, and the evidence is what that test recorded. While a connector and its host
+    share a repository the two sit in the connector's own directory (:meth:`beside`). A host
+    that installs its connectors as a package keeps them in its own tree and says where
+    (``GateHost.readiness_files``).
+    """
+
+    evidence: Path
+    adopter: Path
+
+    @classmethod
+    def beside(cls, sub_app_dir: Path) -> ReadinessFiles:
+        """The layout of a connector that lives beside its host: both files in its own directory."""
+        return cls(evidence=evidence_path(sub_app_dir), adopter=sub_app_dir / ADOPTER_RELPATH)
 
 
-def read_scenarios(sub_app_dir: Path) -> dict[str, str]:
-    """Every scenario's recorded status, ``unproven`` wherever there is no usable record."""
+def _files(where: Path | ReadinessFiles) -> ReadinessFiles:
+    return where if isinstance(where, ReadinessFiles) else ReadinessFiles.beside(where)
+
+
+def has_adopter(where: Path | ReadinessFiles) -> bool:
+    return _files(where).adopter.is_file()
+
+
+def read_scenarios(where: Path | ReadinessFiles) -> dict[str, str]:
+    """Every scenario's recorded status, ``unproven`` wherever there is no usable record.
+
+    *where* is a connector's own directory, or the two files a host keeps elsewhere.
+    """
     statuses = dict.fromkeys(SCENARIOS, UNPROVEN)
-    if not has_adopter(sub_app_dir):
+    if not has_adopter(where):
         return statuses
-    path = evidence_path(sub_app_dir)
+    path = _files(where).evidence
     try:
         recorded = json.loads(path.read_text(encoding="utf-8")).get("scenarios", {})
     except (OSError, ValueError, AttributeError):
@@ -98,9 +126,9 @@ def roll_up(scenarios: dict[str, str]) -> dict[str, str]:
     return out
 
 
-def read_checks(sub_app_dir: Path) -> dict[str, str]:
-    """The F-PROD columns for one connector's sub-app directory."""
-    return roll_up(read_scenarios(sub_app_dir))
+def read_checks(where: Path | ReadinessFiles) -> dict[str, str]:
+    """The F-PROD columns for one connector: its own directory, or the host's two files."""
+    return roll_up(read_scenarios(where))
 
 
 def record(path: Path, connector_code: str, scenario: str, status: str, problems: list[str]) -> None:
@@ -161,7 +189,7 @@ def _recorded_status(path: Path, scenario: str) -> str:
     return status if status in STATUSES else UNPROVEN
 
 
-def read_readiness_checks(sub_app_dir: Path, platform_path: Path | None = None) -> dict[str, str]:
+def read_readiness_checks(where: Path | ReadinessFiles, platform_path: Path | None = None) -> dict[str, str]:
     """All four readiness checks for one connector.
 
     No adopter, no claim, here too: without the connector's own adopter every
@@ -169,14 +197,14 @@ def read_readiness_checks(sub_app_dir: Path, platform_path: Path | None = None) 
     platform says nothing about a connector nobody has run.
     """
     checks = dict.fromkeys(READINESS_CHECKS, UNPROVEN)
-    if not has_adopter(sub_app_dir):
+    if not has_adopter(where):
         return checks
-    checks.update(read_checks(sub_app_dir))
+    checks.update(read_checks(where))
     # #3966 — the platform's evidence is the host's to point at. With none passed
     # the platform-level check stays unproven: it is never met by default.
     if platform_path is not None:
         checks["F-PROD-02"] = _recorded_status(platform_path, "F-PROD-02")
-    checks["F-PROD-04"] = _recorded_status(evidence_path(sub_app_dir), "F-PROD-04")
+    checks["F-PROD-04"] = _recorded_status(_files(where).evidence, "F-PROD-04")
     return checks
 
 
