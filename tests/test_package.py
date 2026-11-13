@@ -53,6 +53,18 @@ print(json.dumps({"file": erp_connector_sdk.__file__, "modules": names}))
 """
 
 
+def test_package_declares_its_types():
+    """PEP 561: the package says it carries its own types, so a host's type checker holds the host to them.
+
+    Without the marker mypy treats an installed package as untyped. A host that installs the SDK
+    then stops checking how it calls the contract, and says nothing about having stopped.
+    """
+    marker = REPO_ROOT / "erp_connector_sdk" / "py.typed"
+    assert marker.is_file(), "erp_connector_sdk/py.typed is missing"
+    assert marker.read_text(encoding="utf-8").strip() in ("", "partial")
+    assert "erp_connector_sdk/py.typed" in _tracked_or_new(), "the marker is ignored by git, so no tag carries it"
+
+
 @pytest.mark.skipif(bool(os.environ.get(INNER)), reason="run by the hook test's own hook; the outer run covers it")
 def test_wheel_installs_and_imports_alone(tmp_path: Path):
     """The wheel holds every module, and each imports from an environment that is not this tree."""
@@ -94,6 +106,8 @@ def test_wheel_installs_and_imports_alone(tmp_path: Path):
         env=env,
     )
     assert probe.returncode == 0, probe.stderr[-3000:]
+    # The marker travels in the wheel: without it a type checker reads every name here as Any.
+    assert (site / "erp_connector_sdk" / "py.typed").is_file(), "the wheel does not ship py.typed"
     result = json.loads(probe.stdout.strip().splitlines()[-1])
     assert Path(result["file"]).is_relative_to(site), f"imported from {result['file']}, not from the wheel ({editable})"
     in_tree = sorted(
