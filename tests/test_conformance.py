@@ -325,6 +325,19 @@ def test_a_host_says_where_it_keeps_readiness_evidence(tmp_path):
     silent = GateHost(registry, readiness_files=lambda code: None)
     assert set(check_connector(silent, "acme").fprod.values()) == {fprod.UNPROVEN}
 
+    # With no answer the evidence readers are handed the adapter's directory, a Path, as they
+    # were before the hook existed (a host's test may replace a reader and look at it).
+    handed: list[object] = []
+    real = fprod.read_checks
+    fprod.read_checks = lambda where: handed.append(where) or real(where)
+    try:
+        check_connector(GateHost(registry), "acme")
+        check_connector(silent, "acme")
+        check_connector(host, "acme")
+    finally:
+        fprod.read_checks = real
+    assert isinstance(handed[0], Path) and isinstance(handed[1], Path) and handed[2] is files
+
     # The old layout is the same question asked with a directory.
     app = _connector_with_evidence(tmp_path)
     assert fprod.read_checks(app) == fprod.read_checks(fprod.ReadinessFiles.beside(app))

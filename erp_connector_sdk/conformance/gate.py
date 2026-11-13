@@ -203,13 +203,18 @@ def _sub_app_dir(adapter_cls: type) -> Path:
     return Path(inspect.getfile(adapter_cls)).resolve().parent
 
 
-def _readiness_files(host: GateHost, code: str, adapter_cls: type) -> fprod.ReadinessFiles:
-    """The two files *code*'s readiness is read from: the host's answer, else beside the adapter."""
+def _readiness_files(host: GateHost, code: str, adapter_cls: type) -> Path | fprod.ReadinessFiles:
+    """Where *code*'s readiness is read from: the host's two files, else the adapter's own directory.
+
+    With no answer from the host this is the directory itself, a ``Path``, exactly what the
+    evidence readers were handed before the hook existed: a host that replaces one of them in a
+    test still receives what it always did.
+    """
     if host.readiness_files is not None:
         answered = host.readiness_files(code)
         if answered is not None:
             return answered
-    return fprod.ReadinessFiles.beside(_sub_app_dir(adapter_cls))
+    return _sub_app_dir(adapter_cls)
 
 
 def erp_connector_codes(host: GateHost) -> list[str]:
