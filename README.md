@@ -315,7 +315,7 @@ cautious answer.
 Installs are from git tags; there is no package registry.
 
 ```
-pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.4.0"
+pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.4.1"
 ```
 
 An application pins a tag exactly. A library that depends on the SDK declares

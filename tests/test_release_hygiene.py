@@ -510,3 +510,40 @@ def test_repository_is_still_private():
         pytest.skip(f"not run: GitHub could not be asked about {repository} (no network, or not signed in)")
     assert answers[repository] == "private", f"{repository} is {answers[repository]}"
     assert answers[clean_copy] in ("private", "absent", None), f"{clean_copy} is {answers[clean_copy]}"
+
+
+def test_a_connection_s_id_is_read_only_when_the_adapter_takes_it():
+    """0.4.1 — ``authenticate_connection`` reads ``connection.pk`` only for an adapter that takes the id.
+
+    Before 0.4.0 that was true; 0.4.0 read the id first, so a host passing a connection with no id to
+    an adapter that needs none (a legacy ``authenticate(self, credentials)``, a test double) failed
+    authentication. Each spelling is still given the id when it is taken.
+    """
+    from types import SimpleNamespace
+
+    from erp_connector_sdk.adapter import authenticate_connection, authenticate_with_tc
+
+    seen: list[tuple[str, object]] = []
+
+    class TakesNoId:
+        def authenticate(self, credentials):
+            seen.append(("none", credentials))
+            return "ok"
+
+    class TakesNewId:
+        def authenticate(self, credentials, connection_id=None):
+            seen.append(("new", connection_id))
+            return "ok"
+
+    class TakesOldId:
+        def authenticate(self, credentials, tenant_connector_id=None):
+            seen.append(("old", tenant_connector_id))
+            return "ok"
+
+    no_id = SimpleNamespace()  # a connection with no pk at all
+    assert authenticate_connection(TakesNoId(), {"k": 1}, no_id) == "ok"
+    assert authenticate_with_tc(TakesNoId(), {"k": 2}, no_id) == "ok"
+    with_id = SimpleNamespace(pk=42)
+    assert authenticate_connection(TakesNewId(), {}, with_id) == "ok"
+    assert authenticate_connection(TakesOldId(), {}, with_id) == "ok"
+    assert seen == [("none", {"k": 1}), ("none", {"k": 2}), ("new", "42"), ("old", "42")]

@@ -603,11 +603,12 @@ def authenticate_connection(adapter: Any, credentials: dict, connection: Any) ->
         parameters = inspect.signature(adapter.authenticate).parameters
     except (TypeError, ValueError):
         parameters = {}  # type: ignore[assignment]
-    connection_id = str(connection.pk)
+    # The id is read only when the adapter takes it, as before 0.4.0: a host may pass a connection
+    # that has no id at all to an adapter that does not need one.
     if CONNECTION_ID in parameters:
-        return adapter.authenticate(credentials, connection_id=connection_id)
+        return adapter.authenticate(credentials, connection_id=str(connection.pk))
     if OLD_CONNECTION_ID in parameters:
-        return adapter.authenticate(credentials, **{OLD_CONNECTION_ID: connection_id})
+        return adapter.authenticate(credentials, **{OLD_CONNECTION_ID: str(connection.pk)})
     return adapter.authenticate(credentials)
 
 

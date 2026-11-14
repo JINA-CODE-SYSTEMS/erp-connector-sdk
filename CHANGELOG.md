@@ -3,6 +3,12 @@
 Every release is a tag, `v<version>`, and a tag is never moved. What a version
 number promises is in the README, under *What a version number promises*.
 
+## 0.4.1
+
+- `authenticate_connection` (and its old name `authenticate_with_tc`) reads the connection's id only
+  when the adapter takes one, as before 0.4.0. In 0.4.0 it read the id first, so a host that passed a
+  connection with no id to an adapter that needs none had its authentication fail.
+
 ## 0.4.0
 
 ### Changed
