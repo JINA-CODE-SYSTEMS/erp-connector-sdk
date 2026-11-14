@@ -70,7 +70,7 @@ class _Writer(BaseBillWriter):
         self.sent: list[tuple[str, str]] = []
 
     def list_vendors(self) -> list[ExistingVendor]:
-        return [ExistingVendor(vendor_ref="vendor-1", name="Janssen BV", tax_id="NL1", postal_code="1012 LG")]
+        return [ExistingVendor(vendor_ref="vendor-1", name="Example Supplies BV", tax_id="NL1", postal_code="9999 ZZ")]
 
     def create_vendor(self, *, name, tax_id="", postal_code="", address=None) -> str:
         self.sent.append(("create_vendor", name))
@@ -223,8 +223,8 @@ def test_a_voucher_takes_no_field_it_does_not_know():
 
 
 def test_an_address_gives_its_lines_by_position():
-    address = Address(lines=["Damrak 1", "", "Achterhuis"], city="Amsterdam")
-    assert [address.line(n) for n in (1, 2, 3, 4, 0)] == ["Damrak 1", "", "Achterhuis", "", ""]
+    address = Address(lines=["1 Example Street", "", "Rear building"], city="Exampletown")
+    assert [address.line(n) for n in (1, 2, 3, 4, 0)] == ["1 Example Street", "", "Rear building", "", ""]
     assert Address().line(1) == ""
 
 

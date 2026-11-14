@@ -251,8 +251,9 @@ class RateLimiter:
     ----------
     connector_type : str
         The connector's code.
-    connection_id : str
-        The host's id for the connection — limits are per connection. Before
+    connection_id : str | None
+        The host's id for the connection — limits are per connection; ``None``
+        shares the one budget named ``"default"``. Before
         0.4.0 this keyword was ``tenant_connector_id``; that spelling is accepted
         with a ``DeprecationWarning`` until 0.5.0.
     rpm : int | None
@@ -270,7 +271,7 @@ class RateLimiter:
     def __init__(
         self,
         connector_type: str,
-        connection_id: str = "default",
+        connection_id: str | None = None,
         *,
         rpm: int | None = None,
         store: CounterStore | None = None,
@@ -278,7 +279,9 @@ class RateLimiter:
         sleep: Callable[[float], None] | None = None,
         tenant_connector_id: Any = _UNSET,
     ) -> None:
-        connection_id = renamed_keyword("connection_id", connection_id, "tenant_connector_id", tenant_connector_id)
+        connection_id = (
+            renamed_keyword("connection_id", connection_id, "tenant_connector_id", tenant_connector_id) or "default"
+        )
         self.connector_type = connector_type
         self.connection_id = connection_id
         self.rpm = rpm or _declared_rpm(connector_type) or FALLBACK_RATE_LIMIT
