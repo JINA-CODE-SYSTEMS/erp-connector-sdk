@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "erp-connector-sdk"
-version = "0.3.3"
+version = "0.4.0"
 description = "The contract an ERP connector is built on: the normalised invoice, the adapter and normaliser bases, the manifest, the conformance gate and a toolkit for reaching an ERP."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -39,7 +39,7 @@ dev = [
 packages = ["erp_connector_sdk"]
 
 [tool.hatch.build.targets.sdist]
-include = ["erp_connector_sdk", "tests", "README.md", "pyproject.toml"]
+include = ["erp_connector_sdk", "tests", "README.md", "CHANGELOG.md", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
