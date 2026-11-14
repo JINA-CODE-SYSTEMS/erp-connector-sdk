@@ -1,8 +1,7 @@
 """
 Pydantic support types for the connector framework.
 
-Issue #26 — PRD §7.6
-These types are used throughout ``BaseERPAdapter`` and platform internals.
+These types are used throughout ``BaseERPAdapter`` and by the hosts that call it.
 They are *in-memory* value objects, not database models. A host that tracks a
 connection's health in its database keeps its own enum for that; it coexists
 with ``HealthStatus`` here.
@@ -16,7 +15,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-# ── §7.6.1  HealthStatus ──────────────────────────────────
+# ── HealthStatus ──────────────────────────────────
 
 
 class HealthStatusEnum(str, Enum):  # noqa: UP042 — str-mixin kept; StrEnum would change str()
@@ -40,7 +39,7 @@ class HealthStatus(BaseModel):
     )
 
 
-# ── §7.6.2  StatusPayload ─────────────────────────────────
+# ── StatusPayload ─────────────────────────────────
 
 
 class StatusPayload(BaseModel):
@@ -48,22 +47,23 @@ class StatusPayload(BaseModel):
 
     status_code: str = Field(..., description="Machine-readable status (submitted, approved, rejected)")
     status_label: str = Field(default="", description="Human-readable label")
-    status_detail: str = Field(default="", description="Additional detail from ASP")
-    asp_reference_id: str = Field(default="", description="ASP-side reference ID")
+    status_detail: str = Field(default="", description="Additional detail from whoever received the document")
+    # The field's name predates 0.4.0 and is kept: hosts and connectors set and read it.
+    asp_reference_id: str = Field(default="", description="The receiving service's reference for the document")
     timestamp: datetime
 
 
-# ── §7.6.3  ErrorPayload ──────────────────────────────────
+# ── ErrorPayload ──────────────────────────────────
 
 
 class ErrorType(str, Enum):  # noqa: UP042 — str-mixin kept; StrEnum would change str(), which writers print
     """The error types an ERP write-back can carry.
 
-    Issue #3216 — must hold every value of ``handoff.models.ErrorType``: the
-    write-back builds an ``ErrorPayload`` from a stored report's type, and a
-    value missing here made that payload unbuildable, so the report could never
-    reach the ERP. ``handoff/tests/test_error_type_parity.py`` keeps the two
-    sets equal.
+    It must hold every error type a host stores: a host builds an
+    ``ErrorPayload`` from a stored report's type, and a value missing here makes
+    that payload unbuildable, so the report could never reach the ERP. The
+    values are a host's stored values, so two of them keep the names the first
+    host gave them.
     """
 
     VALIDATION_ERROR = "validation_error"
@@ -81,12 +81,12 @@ class ErrorPayload(BaseModel):
     error_type: ErrorType
     error_code: str = Field(default="", description="Machine-readable error code")
     error_message: str = Field(default="", description="Human-readable message")
-    affected_fields: list[str] = Field(default_factory=list, description="CIM fields affected")
+    affected_fields: list[str] = Field(default_factory=list, description="Fields affected")
     suggested_resolution: str = Field(default="", description="Actionable fix guidance for ERP user")
     severity: str = Field(default="D5", description="Severity level D1 (critical) – D5 (info)")
 
 
-# ── §7.6.5  FieldMetadata ─────────────────────────────────
+# ── FieldMetadata ─────────────────────────────────
 # Defined before EntityMetadata because it references FieldMetadata.
 
 
@@ -106,7 +106,7 @@ class FieldMetadata(BaseModel):
     enum_values: list[str] = Field(default_factory=list)
 
 
-# ── §7.6.4  EntityMetadata ────────────────────────────────
+# ── EntityMetadata ────────────────────────────────
 
 
 class EntityMetadata(BaseModel):

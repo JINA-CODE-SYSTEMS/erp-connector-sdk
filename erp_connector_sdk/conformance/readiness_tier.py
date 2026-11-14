@@ -1,4 +1,4 @@
-"""#2688 — the readiness tier a connector declares: what has it actually been exercised against?
+"""The readiness tier a connector declares: what has it actually been exercised against?
 
 Every connector's ``CAPABILITIES.md`` carries one machine-readable row, placed with its
 ``sandbox:`` prose (which says the same thing in words)::
@@ -13,13 +13,14 @@ Every connector's ``CAPABILITIES.md`` carries one machine-readable row, placed w
 The transports whose declaration is a Markdown table carry the same fact as a table row
 (``| **Readiness tier** | `fixtures_only` — … |``).
 
-The tier is **not** the catalogue row's ``maturity``, and nothing at runtime reads it. It is the
-evidence the maturity is held against: ``connectors/tests/test_connector_maturity_2688.py``
-states one mapping from tier to maturity and fails when a declaration and its database row
-disagree, so the document and the gate cannot drift. Nor is it #3127's evidence-derived
-``readiness`` (F-PROD-01..04), which is a different, later measure.
+The tier is **not** a host catalogue's maturity, and nothing at runtime reads it. It is the
+evidence a maturity can be held against: a host can state one mapping from tier to maturity
+and test that a declaration and its own record agree, so the document and the catalogue
+cannot drift. Nor is it the evidence-derived ``readiness`` of
+:mod:`erp_connector_sdk.conformance.fprod`, which is a different, later measure.
 
-A line scan, not a YAML parse, for the reason ``connectors/base/inbound.py`` gives.
+A line scan, not a YAML parse: a ``CAPABILITIES.md`` is prose with a few machine-read rows,
+and a YAML parser would refuse the prose around them.
 """
 
 from __future__ import annotations

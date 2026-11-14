@@ -1,8 +1,6 @@
 """
 The connector registry: one manifest per connector code.
 
-Issue #30 — PRD F-CF-02; Issue #2671 — the registry holds manifests.
-
 A :class:`ConnectorRegistry` holds one
 :class:`~erp_connector_sdk.manifest.ConnectorManifest` per connector code and
 resolves its slots lazily. A host makes one and registers each connector's
@@ -26,7 +24,7 @@ Usage::
     adapter_cls = registry.get_adapter("acme")
     factory = registry.resolve("acme", "client_factory")
 
-Rules (#2671):
+Rules:
 
 * registering the *same* manifest twice is a no-op — a host's start-up may run
   more than once;
@@ -36,11 +34,11 @@ Rules (#2671):
 * registration order does not matter: the registry is a map, and every read is
   sorted;
 * ``register()`` takes a manifest and nothing else. The old
-  ``register(code, adapter)`` signature was removed in #2671 slice 8 and is
-  refused with a ``TypeError``.
+  ``register(code, adapter)`` form is refused with a ``TypeError`` that says
+  what to do instead.
 
-What a host adds (#3965)
-------------------------
+What a host adds
+----------------
 This class knows the manifest's slots and nothing about any host. A host that
 keeps more declarations per connector subclasses it and fills three hooks:
 
@@ -52,9 +50,6 @@ keeps more declarations per connector subclasses it and fills three hooks:
   registry is read.
 
 There is no process-wide registry here: the host owns its instance.
-
-#3965 — this module was ``connectors/base/registry.py``, which now re-exports
-these names beside the platform's own registry.
 """
 
 from __future__ import annotations
@@ -148,7 +143,7 @@ class ConnectorRegistry:
             raise TypeError(
                 f"register() takes exactly one ConnectorManifest, got {type(manifest).__name__}"
                 + (" plus extra arguments" if args or kwargs else "")
-                + ". The register(code, adapter) form was removed in #2671; build "
+                + ". The register(code, adapter) form is no longer accepted; build "
                 "ConnectorManifest(code=..., adapter=...) and register that."
             )
 

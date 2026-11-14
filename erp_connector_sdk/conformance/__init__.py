@@ -1,4 +1,4 @@
-"""The conformance gate: one set of checks every connector is held to (#3966).
+"""The conformance gate: one set of checks every connector is held to.
 
 What makes connectors interchangeable is that each is held to the same checks.
 A connector written outside any one platform needs the same gate, so it ships

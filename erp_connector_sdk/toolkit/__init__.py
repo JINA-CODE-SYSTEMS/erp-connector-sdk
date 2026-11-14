@@ -1,4 +1,4 @@
-"""Helpers a connector uses to reach its ERP (#3967).
+"""Helpers a connector uses to reach its ERP.
 
 Not part of what a connector must implement; what it may lean on, so that
 twenty connectors do not each write their own TLS policy and token refresh:

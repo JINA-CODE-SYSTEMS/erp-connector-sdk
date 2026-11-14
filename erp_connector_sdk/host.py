@@ -1,4 +1,4 @@
-"""Ports: what a connector hands to whatever is hosting it (#3963).
+"""Ports: what a connector hands to whatever is hosting it.
 
 A connector knows nothing about the product it runs inside. Some of what it
 learns is still worth keeping (the version its ERP reports, for one), and where
@@ -63,7 +63,7 @@ def version_recorder() -> VersionRecorder:
     return _version_recorder
 
 
-# ── a cache (#3973) ──────────────────────────────────────
+# ── a cache ──────────────────────────────────────────────
 # A connector keeps short-lived things between calls: a session token until it
 # expires, a pushed payload until it is fetched. Where they are kept is the
 # host's business. On a platform with several worker processes it must be a
@@ -190,7 +190,7 @@ def cache() -> Cache:
     return _cache_provider()
 
 
-# ── sync cursors (#3973) ─────────────────────────────────
+# ── sync cursors ─────────────────────────────────────────
 # A connector that pages its ERP by "what changed since" keeps its position: a
 # small bag of values per connection. The host stores it. Two polls of one
 # connection can overlap (a poll can outlive its lock), so the bag is never
@@ -275,7 +275,7 @@ def cursor_store() -> CursorStore:
     return _cursor_store_provider()
 
 
-# ── a named lock (#3973) ─────────────────────────────────
+# ── a named lock ─────────────────────────────────────────
 # Some ERPs rotate a refresh token on every use: two workers refreshing the same
 # connection at once leave one of them holding a token the ERP has already
 # retired. A connector takes a lock named for the connection around the refresh.
@@ -349,7 +349,7 @@ def lock(key: str, ttl: int = 300) -> Lock:
     return _lock_factory(key, ttl)
 
 
-# ── configuration (#3973) ────────────────────────────────
+# ── configuration ────────────────────────────────────────
 # A few things a connector needs are operator configuration: a list of ids to
 # watch for, a switch that keeps it off the network in a sandbox. The connector
 # names the value and gives the answer it wants when nobody configured it; where
@@ -387,7 +387,7 @@ def config(name: str, default: Any = None) -> Any:
     return _config_reader(name, default)
 
 
-# ── where an outbound call really goes (#3973) ───────────
+# ── where an outbound call really goes ───────────────────
 # A connector sometimes calls an address its customer configured: a status
 # callback, an error callback. Whether that call may leave for that address is
 # not the connector's to decide. A host that runs trial or demonstration
@@ -452,7 +452,7 @@ def outbound_route(connection_id: str, url: str, *, purpose: str, reference: str
     return _outbound_router(connection_id, url, purpose, reference)
 
 
-# ── refreshed credentials (#3974) ────────────────────────
+# ── refreshed credentials ────────────────────────────────
 # An ERP hands out a new access token (and sometimes a new refresh token) while
 # a connector is working. The connector holds the fresh pair in memory; unless
 # something keeps it, the next process starts from the stale one. Where a
@@ -493,7 +493,7 @@ def keep_credentials(connection_id: str, credentials: dict[str, Any]) -> bool:
     return _credential_keeper(connection_id, credentials)
 
 
-# ── one stored credential (#3975) ────────────────────────
+# ── one stored credential ────────────────────────────────
 # Some of what a connector keeps beside its tokens is a single value it mints or
 # is handed once: the secret it put into a webhook callback address, the
 # verifier an ERP sent back in a handshake. Setting one value must not disturb
@@ -536,7 +536,7 @@ def keep_credential(connection_id: str, name: str, value: Any) -> dict[str, Any]
     return _credential_setter(connection_id, name, value)
 
 
-# ── metrics (#3974) ──────────────────────────────────────
+# ── metrics ──────────────────────────────────────────────
 # A connector reports what happens to it: a rate limit hit, a token refreshed, a
 # write-back that failed. What a metric is (a log line, a counter in a metrics
 # service) and what pages someone is the host's business. The connector names
@@ -581,7 +581,7 @@ def metric(name: str, *, breach: bool = False, **fields: Any) -> None:
     _metric_emitter(name, breach, fields)
 
 
-# ── a change the connector detected (#3974) ──────────────
+# ── a change the connector detected ──────────────────────
 # A poll finds a document that changed in the ERP. What follows from that (a
 # reprocess run, a notification, nothing) is the host's business, and the same
 # change may also reach the host another way (a webhook), so the host is the one
@@ -620,7 +620,7 @@ def change_detected(source: str, **fields: Any) -> None:
     _change_taker(source, fields)
 
 
-# ── a write-back the connector attempted (#3975) ─────────
+# ── a write-back the connector attempted ─────────────────
 # A connector writes something back to the ERP on a document's behalf: a status,
 # an error note. Whoever hosts it may keep a trail of what was done to whose
 # document, and how that trail is kept (a chained audit log, a table, nothing) is
@@ -662,7 +662,7 @@ def writeback_attempted(connection_id: str | None, document_id: str, detail: str
     _writeback_auditor(connection_id or "", document_id, detail, actor)
 
 
-# ── a document the host already holds (#3975) ────────────
+# ── a document the host already holds ────────────────────
 # Not every connector reaches an ERP. For some the document was handed to the
 # host earlier (a file someone uploaded) and the host kept it; the connector is
 # asked for it later like any other and reads it back. Where the host keeps such
@@ -715,7 +715,7 @@ def held_document(connection_id: str | None, document_id: str, *, pointer: str =
     return _document_holder(connection_id or "", document_id, pointer or "")
 
 
-# ── a document the ERP delivers itself (#3977) ───────────
+# ── a document the ERP delivers itself ───────────────────
 # Some ERPs can send or receive documents on a delivery network on their own.
 # When the ERP already does, a host that delivers the same document delivers it
 # twice. Whether that is the case turns on rules about the network (who is
@@ -775,7 +775,7 @@ def self_delivery(source: str, facts: Mapping[str, Any]) -> SelfDelivery:
     return _self_delivery_judge(source, facts)
 
 
-# ── a command for an edge agent (#3979) ──────────────────
+# ── a command for an edge agent ──────────────────────────
 # One connector reaches its ERP through an agent on the customer's own machine.
 # It does not talk to the agent: the host does, through whatever queue and
 # channel it keeps for its agents. The connector names the agent, the command
@@ -847,7 +847,7 @@ def agent_capabilities(agent_id: str, connector: str) -> list[str]:
     return list(_agent_advertiser(agent_id, connector))
 
 
-# ── a list the host keeps (#3974) ────────────────────────
+# ── a list the host keeps ────────────────────────────────
 # Some connectors do not call their ERP; the ERP's own client calls in and asks
 # for work. The connector queues requests and the host's endpoint hands them
 # out, so the queue must be somewhere both can reach, and it must have a hard
@@ -953,7 +953,7 @@ def lists() -> ListStore:
     return _list_store_provider()
 
 
-# ── the party a connection issues for (#3975) ────────────
+# ── the party a connection issues for ────────────────────
 # Some ERPs do not carry, on the invoice, everything about the business that
 # issued it: its tax registration, its country, its address. The host that
 # onboarded that business knows. A connector asks the host what it knows and
@@ -1033,7 +1033,7 @@ def party_defaults(
     return _party_resolver(connection_id, company_id, per_company)
 
 
-# ── the stored connection, by its id (#3975) ─────────────
+# ── the stored connection, by its id ─────────────────────
 # A connector is often constructed with nothing but the host's id for the
 # connection it serves. To refresh a token it needs the stored connection
 # itself (``erp_connector_sdk.connection.StoredConnection``): the credentials
@@ -1080,7 +1080,7 @@ def stored_connection(connection_id: str) -> StoredConnection:
     return found
 
 
-# ── one stored setting of a connection (#3975) ───────────
+# ── one stored setting of a connection ───────────────────
 # Besides credentials, a host stores a few settings per connection that only its
 # connector understands: the id of a custom field the connector writes a status
 # into, say. The connector names the setting and the host answers what is
@@ -1119,7 +1119,7 @@ def connection_setting(connection_id: str, name: str, default: Any = None) -> An
     return _connection_setting_reader(connection_id, name, default)
 
 
-# ── what a memo declares, and what rate a tax category carries (#3977) ───
+# ── what a memo declares, and what rate a tax category carries ───────────
 # Two things a connector's own output depends on and it does not know.
 #
 # An ERP with no field for a tax fact leaves its users to write the fact in a

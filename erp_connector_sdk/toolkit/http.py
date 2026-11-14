@@ -1,5 +1,5 @@
 """
-Issue #109 — NFR-08: Secure HTTP transport layer.
+Secure HTTP transport layer.
 
 Provides a ``requests.Session`` and ``httpx`` transport pre-configured
 to enforce **TLS 1.2+** on all outbound connections.  Every ERP client
@@ -61,7 +61,7 @@ def secure_session() -> requests.Session:
 
 
 def secure_urllib_context() -> ssl.SSLContext:
-    """TLS 1.2+ ``ssl.SSLContext`` for the same NFR-08 policy as
+    """TLS 1.2+ ``ssl.SSLContext`` for the same TLS policy as
     :func:`secure_session`, for stdlib ``urllib`` callers that keep a bespoke
     retry/observability loop (e.g. the Zoho client). Pass to
     ``urllib.request.urlopen(req, context=...)`` so those paths get the shared

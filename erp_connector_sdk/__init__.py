@@ -1,4 +1,4 @@
-"""The connector SDK: the contract every ERP connector is built on (#3960, #3961).
+"""The connector SDK: the contract every ERP connector is built on.
 
 A connector talks to one ERP and knows nothing about what its output is used
 for. This package is everything it may depend on:

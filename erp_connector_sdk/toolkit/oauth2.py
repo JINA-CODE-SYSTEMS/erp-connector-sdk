@@ -1,20 +1,15 @@
 """
-Shared OAuth2 helper — Issue #1667 (Batch 1 epic #1666).
+Shared OAuth2 helper.
 
-Consolidates the authorization-code + refresh-token-rotation pattern
-independently reimplemented by ``connectors/xero/auth.py`` and
-``connectors/qbo/auth.py``, plus the client-credentials pattern in
-``connectors/business_central/auth.py``, into one reusable ``BaseERPAuth``
-subclass so new OAuth2 connectors (Exact Online, Teamleader Focus,
-FreshBooks, ...) configure it instead of reimplementing token exchange.
+The authorization-code + refresh-token-rotation pattern and the
+client-credentials pattern, in one reusable ``BaseERPAuth`` subclass, so an
+OAuth2 connector (Exact Online, Teamleader Focus, FreshBooks, ...) configures
+it instead of reimplementing token exchange.
 
-This module is additive: it does not touch ``connectors/xero``,
-``connectors/qbo``, or ``connectors/business_central`` — those keep their
-existing, already-hardened auth modules (Xero's distributed-lock-guarded
-refresh, QBO's single-flight rotation). Migrating them onto this helper is
-out of scope for #1667; the ticket's "Done when" only requires that new
-OAuth2 connectors sit thinly on top of it and that the existing connectors'
-tests stay green (true by construction — they are untouched).
+Connectors whose auth predates this helper (Xero with its lock-guarded
+refresh, QBO with its single-flight rotation, Business Central's client
+credentials) may keep their own hardened modules; nothing here requires them
+to move.
 
 Two grants, selected by :class:`OAuth2ProviderConfig.grant_type`:
 
@@ -65,7 +60,7 @@ class OAuth2ProviderConfig:
         fields; or ``"basic"`` — HTTP Basic auth header (Intuit/Xero style).
     extra_token_params : dict
         Extra static fields merged into every token request (e.g. a
-        tenant/company id some providers require on every grant).
+        company or directory id some providers require on every grant).
     proactive_refresh_buffer_seconds : int | None
         Overrides ``BaseERPAuth.REFRESH_BUFFER_SECONDS`` on the instance —
         needed for providers with an unusually short access-token TTL.
@@ -97,7 +92,7 @@ class GenericOAuth2Auth(BaseERPAuth):
     Credentials dict shape (``client_credentials`` grant)::
 
         {"client_id": "...", "client_secret": "..."}
-        # + whatever config.extra_token_params supplies (e.g. tenant id)
+        # + whatever config.extra_token_params supplies (e.g. a directory id)
     """
 
     def __init__(self, config: OAuth2ProviderConfig):

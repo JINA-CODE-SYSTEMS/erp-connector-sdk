@@ -1,4 +1,4 @@
-"""Record shapes for whole books: what a connector reads and writes beyond the sales invoice (#3970).
+"""Record shapes for whole books: what a connector reads and writes beyond the sales invoice.
 
 A product that moves a business's books from one ERP to another needs the rest
 of the books (the parties, the items, the chart of accounts, the tax codes and
@@ -55,8 +55,8 @@ code's kind is the ERP's own word for it. Nothing here names a country, a tax
 regime or an invoicing network: the shapes serve any product built on the
 connectors. ``tests/test_records.py`` holds that.
 
-VERSION 0. The shapes are settled against two real ERPs in #3991 and #3992. A
-field found missing there is added; ``extensions`` carries it until then.
+VERSION 0. The shapes are being settled against two real ERPs. A field
+found missing there is added; ``extensions`` carries it until then.
 """
 
 from __future__ import annotations

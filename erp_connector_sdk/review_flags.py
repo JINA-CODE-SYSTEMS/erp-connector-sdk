@@ -1,7 +1,6 @@
 """Review flags: how a connector says "I could not derive this; a person must look".
 
-Connector Standard rule 6: data that cannot be mapped or derived is *flagged,
-never guessed*. A connector writes its flags into
+The rule: data that cannot be mapped or derived is *flagged, never guessed*. A connector writes its flags into
 ``NormalisedInvoice.extensions`` under keys of its own, and declares them where
 the knowledge lives, on its normaliser class:
 
@@ -20,9 +19,6 @@ it has been imported, so its declaration is registered by construction.
 This module holds the vocabulary and the registry only. What is done with a
 raised flag (which flags a host adds of its own, how they are shown) is the
 host's business and lives with the host.
-
-#3964 - moved here from ``core/cim/review_flags.py`` (#3146), which keeps the
-review surface's half and re-exports these names.
 """
 
 from __future__ import annotations

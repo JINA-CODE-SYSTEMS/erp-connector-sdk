@@ -1,27 +1,22 @@
 """
 ISO 4217 currency minor-unit table — single source of truth.
 
-Issue #695.
-
 Most currencies use 2 decimal places (minor units). This module records the
-exceptions the platform handles explicitly:
+exceptions explicitly:
 
-- 3-decimal Gulf currencies: KWD, BHD, OMR
+- 3-decimal currencies: KWD, BHD, OMR
 - 0-decimal currencies: JPY, KRW, VND
 
-Both the T2 financial validator (``core/validation/t2_financial.py``) and the
-``decimal_format`` normalisation transform (``core/mapping/transforms.py``)
-resolve precision/tolerance from this one table, so normalisation never
-quantizes a 3-decimal amount down to 2dp *before* validation can see it — which
-would silently truncate a KWD line/tax amount's third decimal.
+Everything that rounds or compares an amount should resolve precision and
+tolerance from this one table, so nothing quantizes a 3-decimal amount down to
+2dp *before* a later check can see it — which would silently truncate a KWD
+line or tax amount's third decimal.
 
-Pure leaf module: stdlib only, no web framework, no pydantic — safe to import from the
-dependency-light transforms library.
+A connector that computes an amount its ERP never stated rounds it to the
+currency's minor units (:mod:`erp_connector_sdk.money`), so the table is part of
+what a connector is built on.
 
-#3964 — moved here from ``core/currency.py``. A connector that computes an amount
-its ERP never stated rounds it to the currency's minor units
-(:mod:`erp_connector_sdk.money`), so the table is part of what a connector is
-built on. ``core.currency`` re-exports the same objects.
+Pure leaf module: stdlib only, no web framework, no pydantic.
 """
 
 from __future__ import annotations

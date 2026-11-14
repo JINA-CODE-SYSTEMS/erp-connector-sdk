@@ -1,8 +1,8 @@
 """
 Config-driven normalisation engine.
 
-PRD §5.3 — every ERP connector folder contains a ``normaliser.py``.
-Rather than 40 hand-written functions, each normaliser subclasses
+Every ERP connector contains a ``normaliser.py``.
+Rather than many hand-written functions, each normaliser subclasses
 ``BaseNormaliser`` and declares a ``FIELD_MAP`` dict that describes
 *where* data lives in the raw ERP JSON.  The engine does the rest.
 
@@ -14,9 +14,8 @@ Usage::
     normalised = BusinessCentralNormaliser().normalise(raw)
     # → NormalisedInvoice
 
-#3964 — moved here from ``connectors/normalisation/base.py``, which re-exports
-the same objects. Every ERP normaliser subclasses ``BaseNormaliser``, so it is
-part of the connector contract.
+Every ERP normaliser subclasses ``BaseNormaliser``, so it is part of the
+connector contract.
 """
 
 from __future__ import annotations
@@ -85,7 +84,7 @@ def extract_block(
         "normalised_key": {"nested_key": "dot.path"}               # nested block
         "normalised_key": {"path": "dot.path", "default": "val"}   # path + default
 
-    Issue #56 (F-WH-04): When a mapping value is a dict containing a
+    When a mapping value is a dict containing a
     ``"path"`` key, it is treated as a **field descriptor** with optional
     ``"default"`` fallback.  All other dicts are recursed as sub-blocks.
 
@@ -98,7 +97,7 @@ def extract_block(
 
     for norm_key, raw_path in mapping.items():
         if isinstance(raw_path, dict) and "path" in raw_path:
-            # §56 field descriptor: {"path": "...", "default": "..."}
+            # A field descriptor: {"path": "...", "default": "..."}
             value = resolve_path(raw, raw_path["path"])
             if value is None and root is not None:
                 value = resolve_path(root, raw_path["path"])
@@ -160,15 +159,15 @@ class BaseNormaliser(ABC):
         """Field mapping configuration for this ERP."""
         ...
 
-    #: #2671 — top-level keys that identify this ERP's raw payload, for the legacy
-    #: sandbox validator's auto-detect (``core/api/views.py``). Empty = never detected.
+    #: Top-level keys that identify this ERP's raw payload, for a host that is
+    #: handed a pasted payload and must guess whose it is. Empty = never detected.
     PAYLOAD_MARKERS: tuple[str, ...] = ()
-    #: #2671 — the normaliser the sandbox validator falls back to when no marker
-    #: matches. Exactly one normaliser sets it (Business Central, for backward compat).
+    #: The normaliser such a host falls back to when no marker matches. At most
+    #: one normaliser sets it.
     PAYLOAD_DEFAULT: bool = False
 
     def adapt_sandbox_payload(self, raw: dict) -> dict:
-        """#2671 — accept a looser shape pasted into the sandbox validator. Default: as is."""
+        """Accept a looser, hand-pasted shape of this ERP's payload. Default: as is."""
         return raw
 
     # ── Main entry ────────────────────────────────────────
@@ -184,7 +183,7 @@ class BaseNormaliser(ABC):
     def normalise(self, raw: dict) -> NormalisedInvoice:
         """Transform raw ERP JSON into a ``NormalisedInvoice``."""
         # Snapshot the untouched raw record BEFORE preprocess so adapter-side
-        # hooks (resolve_company_context, F-MC-01/#252) read the same native
+        # hooks (resolve_company_context, for multi-company instances) read the same native
         # ERP field names the sandbox preview passes — preprocess can rename or
         # reassign top-level keys (e.g. the Odoo partner/company swap), so a
         # post-preprocess capture would corrupt the owning-company signal. Shallow
@@ -205,7 +204,7 @@ class BaseNormaliser(ABC):
         raw_vat = resolve_path(raw, vat_path, []) if vat_path else []
         vat_entries = [extract_block(ve, vat_map, root=raw) for ve in raw_vat]
 
-        # §4: declared extensions + a sweep of undeclared custom-prefixed keys
+        # Declared extensions + a sweep of undeclared custom-prefixed keys
         # (e.g. Odoo x_*/l10n_*) so the auto-mapper can see fields the
         # closed-world FIELD_MAP would otherwise silently drop.
         extensions = extract_block(raw, fm.get("extensions", {}))
@@ -231,60 +230,60 @@ class BaseNormaliser(ABC):
         )
 
     #: Prefixes of an ERP's custom / localisation fields, set per connector
-    #: (e.g. Odoo ``("x_", "l10n_")``, SAP B1 ``("U_",)``). One half of the §4
-    #: custom-field contract — see CONNECTOR_DEVELOPMENT_STANDARD.md → "Declaring
-    #: jurisdiction flags via ERP custom fields":
+    #: (e.g. Odoo ``("x_", "l10n_")``, SAP B1 ``("U_",)``). One half of the
+    #: custom-field contract (the other is the adapter's
+    #: ``discover_extension_fields``):
     #:   - EMPTY (default) → blind sweep DISABLED; the connector hand-declares
     #:     every extension it wants in its FIELD_MAP.
     #:   - SET → undeclared keys with these prefixes are swept into ``extensions``.
     #: Generic-by-discovery: a vendor prefix ONLY, never a jurisdiction concept
-    #: (no ``l10n_ae_*`` hard-coding, no country branch) — §9. These prefixes MUST
+    #: (no country-specific prefix hard-coded, no country branch). These prefixes MUST
     #: be the same universe the client widens its fetch to, or discovered values
     #: are fetched-but-not-swept (or swept-but-never-fetched).
     CUSTOM_FIELD_PREFIXES: tuple[str, ...] = ()
 
-    #: #2069 — machine-readable answer to "can this ERP carry a tenant-defined
-    #: custom field at all?", for the mapping-review screen.
+    #: Machine-readable answer to "can this ERP carry a user-defined custom
+    #: field at all?", for a host's mapping-review screen.
     #:
     #: ``None`` (default) ⇒ derive it from ``CUSTOM_FIELD_PREFIXES``: a connector
     #: that declares prefixes can sweep custom fields, one that declares none
     #: cannot. Override with an explicit ``True`` when the connector supports
     #: custom fields by a route the prefix sweep doesn't model — Business
     #: Central classifies them by OData *namespace*, Deskera and Focus read a
-    #: tenant-defined dimension/column list — otherwise those ERPs would read as
+    #: user-defined dimension/column list — otherwise those ERPs would read as
     #: "no custom-field support" and the screen would offer the wrong advice.
     #:
     #: Why this matters: ``CAPABILITIES.md`` already requires a custom-field
     #: *strategy*, but as prose. Without a machine-readable flag the review
     #: screen shows a declare-family gap identically for an ERP that could carry
-    #: the value and one that never can — presenting the second tenant a gap
+    #: the value and one that never can — presenting the second customer a gap
     #: they have no way to close. With it, the screen can say "your ERP can't
-    #: carry this — declare it as a tenant constant instead"
-    #: (``core.onboarding.constant_declaration``).
+    #: carry this — declare it as a constant instead".
     SUPPORTS_CUSTOM_FIELDS: bool | None = None
 
-    #: #3146 — the ``extensions`` keys this connector writes so that a PERSON
-    #: sees them (Standard rule 6: flagged, never guessed), keyed by the key it
+    #: The ``extensions`` keys this connector writes so that a PERSON
+    #: sees them (flagged, never guessed), keyed by the key it
     #: already writes. Each carries a plain-language line and a fix; the mapping
     #: review lists them per flag, naming the documents. Copy for an
     #: ERP-specific flag lives here, in the connector; a flag the host stamps
     #: itself is declared by the host, not here.
     REVIEW_FLAGS: ClassVar[Mapping[str, ReviewFlag]] = {}
 
-    #: #3716 / #3724 — the OPTIONAL rule-vocabulary facts this connector's
+    #: The OPTIONAL rule-vocabulary facts this connector's
     #: normalised invoice can carry, by rule field name: ``item_classification``
     #: (a line commodity code, ``itemClassificationCode`` or an ``hs:`` item
-    #: code) and ``buyer_reference`` (BT-10, ``header.buyerReference``). The rules
-    #: screen shows a field this set lacks as disabled — "Your ERP doesn't send
-    #: this" — rather than letting a tenant write a rule that can never match.
-    #: Every other rule field is universal and needs no declaration.
+    #: code) and ``buyer_reference`` (the buyer's own reference,
+    #: ``header.buyerReference``). A host's rules screen shows a field this set
+    #: lacks as disabled — "Your ERP doesn't send this" — rather than letting a
+    #: user write a rule that can never match. Every other rule field is
+    #: universal and needs no declaration.
     #:
-    #: Coverage when #3716 / #3724 landed (2026-10-03):
+    #: Coverage when the set was introduced (2026-10-03):
     #:
     #: =================  ===========================================  ===============================
-    #: connector          item_classification (scheme)                 buyer_reference (BT-10)
+    #: connector          item_classification (scheme)                 buyer_reference
     #: =================  ===========================================  ===============================
-    #: business_central   Tariff No. (HS) — needs the tenant extension  customerPurchaseOrderReference
+    #: business_central   Tariff No. (HS) — needs an extension          customerPurchaseOrderReference
     #: odoo               product hs_code / intrastat_code_id (HS)      ref (Customer Reference)
     #: oracle             hsCode / itemDff1 DFF (HS)                    — (no field)
     #: xero               — (no field)                                  Reference, markers removed
@@ -296,43 +295,42 @@ class BaseNormaliser(ABC):
     #: =================  ===========================================  ===============================
     RULE_FACTS: ClassVar[frozenset[str]] = frozenset()
 
-    #: #3146 — the ``extensions`` keys this connector writes that are DATA (an
-    #: ERP id, a status, an auto-mapper sweep), not flags. Every non-dotted key a
-    #: connector emits is one or the other; ``connectors/tests/
-    #: test_review_flags_3146.py`` fails on a key that is neither.
+    #: The ``extensions`` keys this connector writes that are DATA (an ERP id, a
+    #: status, an auto-mapper sweep), not flags. Every non-dotted key a connector
+    #: emits is one or the other, and a host can test that none is neither.
     EXTENSION_DATA_KEYS: ClassVar[frozenset[str]] = frozenset()
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        # #3146 — core reads a connector's flag declarations by its code,
-        # without importing the connector.
+        # A host reads a connector's flag declarations by its code, without
+        # importing the connector.
         register_declarations(cls)
 
     @classmethod
     def supports_custom_fields(cls) -> bool:
-        """Whether this connector can carry a tenant-defined custom field."""
+        """Whether this connector can carry a user-defined custom field."""
         if cls.SUPPORTS_CUSTOM_FIELDS is not None:
             return cls.SUPPORTS_CUSTOM_FIELDS
         return bool(cls.CUSTOM_FIELD_PREFIXES)
 
     def _sweep_custom_extensions(self, raw: dict, raw_lines: list) -> dict[str, Any]:
-        """§4: surface undeclared custom-prefixed keys into ``extensions``.
+        """Surface undeclared custom-prefixed keys into ``extensions``.
 
         Header keys land as ``header.<key>``, line keys as ``lines[i].<key>`` —
-        a flat dotted-key shape that ``core.mapping.extract_value`` resolves from
-        the nested source path a resolution_contract uses.
+        a flat dotted-key shape a mapping step can resolve from a nested source
+        path.
 
-        This is **discovery/profiler surfacing only**: it makes a tenant's custom
-        fields *visible* to the onboarding auto-mapper. It does NOT itself populate
-        a canonical CIM field — to do that the connector/tenant DECLARES a mapping
-        (a FIELD_MAP ``extensions`` entry and/or a per-tenant mapping version's
-        resolution_contract) whose source resolves the swept key.
+        This is **discovery surfacing only**: it makes a customer's custom
+        fields *visible* to an auto-mapper. It does NOT itself populate a
+        canonical field — to do that the connector or the host DECLARES a
+        mapping (a FIELD_MAP ``extensions`` entry, or the host's own mapping
+        configuration) whose source resolves the swept key.
 
-        §9 invariant: the sweep keys ONLY on ERP-vendor prefixes
-        (``CUSTOM_FIELD_PREFIXES``), never on a jurisdiction concept. What a swept
-        field *means* (e.g. that it declares a UAE BTAE-02 bit) is assigned
-        downstream in mapping config + the country profile, never here. Only fires
-        when the connector declares ``CUSTOM_FIELD_PREFIXES``.
+        Invariant: the sweep keys ONLY on ERP-vendor prefixes
+        (``CUSTOM_FIELD_PREFIXES``), never on a jurisdiction concept. What a
+        swept field *means* (e.g. that it carries a country-specific flag) is
+        assigned downstream, never here. Only fires when the connector declares
+        ``CUSTOM_FIELD_PREFIXES``.
         """
         prefixes = self.CUSTOM_FIELD_PREFIXES
         if not prefixes:
@@ -377,8 +375,8 @@ class BaseNormaliser(ABC):
         ``extract_block`` (which yields a single dict), so a FIELD_MAP-driven
         ``preprocess`` hook stashes the list under the ``_related_documents``
         key and it lands on the canonical ``NormalisedInvoice.related_documents``
-        (the BT-3 billing-reference home, mirroring the hand-built Xero
-        normaliser). Default: whatever ``preprocess`` stashed, else none.
+        (where a reference to an earlier invoice, e.g. the one a credit note
+        corrects, belongs; the hand-built Xero normaliser does the same). Default: whatever ``preprocess`` stashed, else none.
         """
         docs = raw.get("_related_documents")
         return docs if isinstance(docs, list) else []

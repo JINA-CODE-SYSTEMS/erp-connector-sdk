@@ -1,12 +1,11 @@
-"""#3963 — the base adapter hands a detected version to its host; it does not keep it itself.
+"""The base adapter hands a detected version to its host; it does not keep it itself.
 
-``record_detected_version`` was the base adapter's last import of the platform:
-it imported ``connectors.models`` and updated the ``TenantConnector`` row. The
-connector's half stays (trim the string, check it against the declared versions,
-warn). The keeping is a port in :mod:`erp_connector_sdk.host`.
+``record_detected_version`` does the connector's half (trim the string, check it
+against the declared versions, warn). The keeping is a port in
+:mod:`erp_connector_sdk.host`.
 
-These cases need no database and no Django: the adapter under test is a minimal
-one defined here, and the host is whatever the case installs.
+These cases need no database and no web framework: the adapter under test is a
+minimal one defined here, and the host is whatever the case installs.
 """
 
 from __future__ import annotations
@@ -92,7 +91,7 @@ def test_the_base_adapter_no_longer_names_the_platform():
     outside_the_sdk = sorted(
         m
         for m in imported
-        # ``collections`` joined with #3970: ``read_records`` returns an ``Iterator``. Standard library.
+        # ``collections``: ``read_records`` returns an ``Iterator``. Standard library.
         if m.split(".")[0]
         not in {"erp_connector_sdk", "__future__", "abc", "collections", "inspect", "logging", "datetime"}
     )
@@ -172,7 +171,7 @@ def test_the_recorder_is_read_when_called_not_when_imported(no_host):
 
 
 def test_the_poll_skip_signal_is_the_sdks():
-    """A connector that skips a tick on purpose says so with the SDK's own signal (#3191, #3975)."""
+    """A connector that skips a tick on purpose says so with the SDK's own signal."""
     from erp_connector_sdk import adapter as sdk_adapter
     from erp_connector_sdk.adapter import PollSkipped
 

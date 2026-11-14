@@ -1,14 +1,14 @@
-"""The connector manifest — one declaration of what a connector is and does (#2671).
+"""The connector manifest — one declaration of what a connector is and does.
 
 A :class:`ConnectorManifest` is the single answer to "what does connector X
 support". Each connector declares one, a host registers it
 (:mod:`erp_connector_sdk.registry`), and every surface that needs to know
 something about a connector reads the registry instead of keeping a table.
 
-What belongs in a manifest (#3965)
-----------------------------------
-**Only what a connector can say knowing nothing about who hosts it**: no tenant,
-no price list, no country, no URL of any platform. Whatever a host needs to know about
+What belongs in a manifest
+--------------------------
+**Only what a connector can say knowing nothing about who hosts it**: no customer
+account, no price list, no country, no URL of any platform. Whatever a host needs to know about
 a connector beyond that (how it is sold, its routes, its sandbox, its
 delivery hooks) is declared on the host's side, in a declaration of the host's
 own keyed by the same code. A manifest refuses a field it does not have and says
@@ -37,9 +37,6 @@ The manifest is frozen. Two registrations of the same code must be identical or
 the second one raises (:class:`erp_connector_sdk.registry.ManifestConflict`) —
 silently overwriting was how one connector could replace another's adapter with
 nothing but a debug line to show for it.
-
-#3965 — this module was ``connectors/base/manifest.py``, which now re-exports
-these names. The fields that describe a platform, not a connector, left it.
 """
 
 from __future__ import annotations
@@ -117,7 +114,7 @@ class ConnectorManifest:
     webhook_receiver: Any = None
 
     def __new__(cls, *args: Any, **kwargs: Any) -> ConnectorManifest:
-        # #3965 — a field a manifest does not have is refused in words, not with the
+        # A field a manifest does not have is refused in words, not with the
         # dataclass's bare "unexpected keyword argument". It is nearly always a field
         # that describes a host (how it is sold, a route, a sandbox, a delivery hook).
         unknown = sorted(set(kwargs) - _FIELDS)
@@ -176,7 +173,7 @@ def _is_normaliser_class(obj: Any) -> bool:
 
 
 def _is_webhook_receiver(obj: Any) -> bool:
-    # By shape, not by class (#3965): the receiver class is still a host's (its
+    # By shape, not by class: the receiver class is still a host's (its
     # ``verify`` takes the host's connection record), so the SDK cannot name it.
     handshake = getattr(obj, "handshake", None)
     return (
@@ -202,7 +199,7 @@ def _is_class(obj: Any) -> bool:
 SLOT_CONTRACTS: dict[str, tuple[Callable[[Any], bool], str]] = {
     "adapter": (_is_adapter_class, "a BaseERPAdapter subclass"),
     "normaliser": (_is_normaliser_class, "a BaseNormaliser subclass"),
-    "client_factory": (_is_callable, "a callable factory(credentials, tenant_connector_id=None)"),
+    "client_factory": (_is_callable, "a callable client factory, called with the credentials"),
     "simulated_client": (_is_class, "a class"),
     "demo_credentials": (_is_mapping, "a dict of demo credentials"),
     "cred_schema": (_is_mapping, "a credential-schema dict"),

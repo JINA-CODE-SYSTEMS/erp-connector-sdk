@@ -1,14 +1,10 @@
 """
 ISO 27001 payload security + HMAC-SHA256 signature verification.
 
-Issue #55 — F-WH-03, A.8.26, A.8.28
-
-#3978 — in the connector SDK's toolkit, because every connector that receives a
-webhook needs the same checks: a signature compared in constant time, a
-freshness window, and limits on a payload's size, depth and field count. They
-were written for the generic webhook connector, and a second connector reached
-into that connector's code to borrow them. Pure functions of one request;
-standard library only.
+Every connector that receives a webhook needs the same checks: a signature
+compared in constant time, a freshness window, and limits on a payload's size,
+depth and field count (ISO 27001 controls A.8.26 and A.8.28). Pure functions
+of one request; standard library only.
 """
 
 from __future__ import annotations
@@ -22,12 +18,12 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# ── Defaults (configurable per TC via auth_credentials) ───
+# ── Defaults (a connection may configure its own) ────────
 DEFAULT_MAX_PAYLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
 DEFAULT_MAX_JSON_DEPTH = 10
 DEFAULT_MAX_FIELD_COUNT = 500
 
-# ── Replay protection (Issue #696, A.8.26) ───────────────
+# ── Replay protection (A.8.26) ───────────────────────────
 # A validly-signed inbound POST is a one-time token within this window: the
 # signature is cached on first acceptance, so an identical captured request
 # replayed inside the window is rejected as a duplicate. The optional signed
@@ -46,7 +42,7 @@ def verify_hmac_sha256(body: bytes, secret: str, signature: str, *, timestamp: s
 
     Returns ``True`` when the signature matches (constant-time).
 
-    When *timestamp* is provided (opt-in replay hardening, #696) it is bound
+    When *timestamp* is provided (opt-in replay hardening) it is bound
     into the signed message as ``"{timestamp}." + body`` so a captured request
     cannot be replayed with a fresh timestamp without re-signing. With
     *timestamp* ``None`` the message is the raw body — the original, unchanged
@@ -63,7 +59,7 @@ def verify_hmac_sha256(body: bytes, secret: str, signature: str, *, timestamp: s
     return hmac.compare_digest(expected, signature)
 
 
-# ── Replay / timestamp helpers (Issue #696) ──────────────
+# ── Replay / timestamp helpers ───────────────────────────
 
 
 def parse_timestamp(raw: str | None) -> float | None:
@@ -122,7 +118,7 @@ def check_payload_size(body: bytes, max_bytes: int = DEFAULT_MAX_PAYLOAD_BYTES) 
 def _measure_depth(obj: Any, cap: int | None = None) -> int:
     """Return the maximum nesting depth of a JSON-like structure.
 
-    Bug #749: measured ITERATIVELY with an explicit stack instead of one
+    Measured ITERATIVELY with an explicit stack instead of one
     recursive frame per nesting level, so a pathologically deep payload cannot
     exhaust the interpreter recursion limit (which would surface as an
     unhandled ``RecursionError``/500 rather than a 413). When *cap* is given,
@@ -157,7 +153,7 @@ def check_json_depth(data: Any, max_depth: int = DEFAULT_MAX_JSON_DEPTH) -> str 
 def _count_fields(obj: Any, cap: int | None = None) -> int:
     """Count total keys across all nested dicts.
 
-    Bug #749: counted ITERATIVELY (explicit stack) rather than recursively, so
+    Counted ITERATIVELY (explicit stack) rather than recursively, so
     a deeply nested payload cannot blow the recursion limit. When *cap* is
     given, counting stops as soon as the running total exceeds *cap*.
     """

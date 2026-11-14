@@ -1,68 +1,56 @@
-"""Versioned connector fixture library — layout, manifest and shared loader (#2517).
+"""Versioned connector fixture library — layout, manifest and shared loader.
 
-    "**Versioned fixture libraries** per supported source system … exercising
-    extraction, normalisation and error paths against **recorded
-    request/response pairs**"
+A connector's fixtures should be a **versioned library** per supported source
+system, exercising extraction, normalisation and error paths, and saying
+honestly which files were **recorded** from a real system and which were
+written by hand. Both halves of that have to be earned.
 
-    — JCS partner response to Dariba Technologies LLC, Item 54 (Q22/Q26)
+**"library"** implies something a reviewer can navigate. Fixtures left to grow
+on their own become several incompatible ideas of what a fixture is: local
+directories with different names, formats and loading idioms (raw XML here,
+vcrpy cassettes there), test modules each hand-rolling a path into a
+*different* tree, and literals inline. A private ``_load_fixture()`` helper in
+every connector is the clearest statement that no shared loader exists. And if
+none of it is keyed by version, "show me this connector's fixtures for version
+4.1" has nowhere to point.
 
-Two words in that sentence have to be earned, and neither was.
-
-**"library"** implies something a reviewer can navigate. What existed was three
-incompatible ideas of what a fixture is: two connector-local directories with
-different names, formats and loading idioms (``yuki/tests/fixtures/soap/`` raw
-XML, ``zoho/tests/cassettes/`` vcrpy YAML); twenty test modules each
-hand-rolling ``Path(__file__).resolve().parents[3] / "eval" / …`` into a
-*different* tree; and several hundred Python literals inline. Nine private
-``_load_fixture()`` helpers is the clearest possible statement that no shared
-loader existed. **None of it was keyed by version**, so "show me the Tally 4.1
-fixture library" had nowhere to point.
-
-**"recorded"** implies a capture. Every fixture we own is hand-authored, and
-with no provenance field a future genuine recording and a hand-typed sample
-would sit in the same directory indistinguishable — at which point the claim
-becomes unverifiable even to us. ``connectors/yuki/tests/test_soap.py`` already
-described its fixtures as "recorded" when they are not; that is the failure
-mode, already live, in the one place it was written down.
+**"recorded"** implies a capture. With no provenance field a genuine recording
+and a hand-typed sample sit in the same directory indistinguishable, at which
+point the claim becomes unverifiable even to the people who wrote it. A test
+that calls hand-authored fixtures "recorded" is exactly that failure.
 
 Layout::
 
-    connectors/<erp>/tests/fixtures/
+    <connector package>/tests/fixtures/
       MANIFEST.json               # index + provenance for every file below
-      <version_id>/               # SourceVersion.id from the declaration (#2516)
+      <version_id>/               # SourceVersion.id from the declaration
         fetch/                    # wire request/response pairs
         normalise/                # inputs to normalise()
         error/                    # fault / rejection paths
 
-The three flow directories map one-to-one onto the claim's "extraction,
-normalisation and error paths", so #2518's gate can assert all three **per
-version** rather than "some file exists somewhere".
+The three flow directories map one-to-one onto "extraction, normalisation and
+error paths", so the conformance gate can assert all three **per version**
+rather than "some file exists somewhere".
 
-Decisions taken here, both of which the ticket left open:
+Two decisions taken here:
 
-**JSON, not YAML.** ``PyYAML`` is in neither ``requirements.txt`` nor
-``requirements-dev.txt`` (present only transitively), and this module is on the
-production import path — inside the connectors coverage gate and the mypy
-invocation. Importing ``yaml`` here would add an undeclared runtime dependency.
-JSON also matches the repo's existing precedent: all 218 eval fixtures are JSON,
-and ``jsonschema>=4.0`` is already a declared dependency, so the manifest is
-schema-validated with nothing new added.
+**JSON, not YAML.** This module is on a connector's runtime import path, and
+``PyYAML`` is not a dependency of this package. Importing ``yaml`` here would add
+an undeclared runtime dependency. ``jsonschema`` already is one, so the manifest
+is schema-validated with nothing new added.
 
-**The identifier is the registry connector code**, not the sub-app directory —
+**The identifier is the registry connector code**, not the package directory —
 ``quickbooks_desktop``, not ``qbd``; ``zoho_books``, not ``zoho``. That is the
-vocabulary ``connectors/base/conformance.py`` already uses. The directory is
-resolved from the adapter's own module rather than a hand-kept map, because a
-map would be one more thing to drift — the exact failure #2516 spent a ticket
-undoing. (The eval corpus uses a third vocabulary again, mapped by
-``ERP_TO_NORMALISER`` in ``eval/uae/_harness.py``; this does not add a fourth.)
+vocabulary the conformance gate uses. The directory is resolved from the
+adapter's own module rather than a hand-kept map, because a map would be one
+more thing to drift.
 
-**Naming collision, deliberate and worth knowing.** ``provenance`` already means
-something else in connector code — ``resolve_category()`` returns ``"exact"`` /
-``"fallback"`` to describe *tax-category resolution confidence*
-(``connectors/myob/tax.py`` and siblings). The manifest field is unrelated: it
-describes **where a fixture came from**. The two never meet — one is a runtime
-value on a tax result, the other a static field in a JSON index — so they are
-not namespaced apart, but do not read one as the other.
+**Naming collision, deliberate and worth knowing.** ``provenance`` may already
+mean something else in connector code — a tax-category resolver returning
+``"exact"`` / ``"fallback"`` to describe its *confidence*. The manifest field is
+unrelated: it describes **where a fixture came from**. The two never meet — one
+is a runtime value on a tax result, the other a static field in a JSON index —
+so they are not namespaced apart, but do not read one as the other.
 """
 
 from __future__ import annotations
@@ -78,7 +66,7 @@ from erp_connector_sdk.versions import ids
 if TYPE_CHECKING:
     from erp_connector_sdk.registry import ConnectorRegistry
 
-#: Directory under ``connectors/<erp>/tests/`` holding the versioned corpus.
+#: Directory under a connector package's ``tests/`` holding the versioned corpus.
 FIXTURES_DIRNAME = "fixtures"
 
 #: Index + provenance file at the root of that directory.
@@ -92,8 +80,8 @@ SCHEMA_PATH = Path(__file__).resolve().parent / "fixture_manifest.schema.json"
 FLOWS: tuple[str, ...] = ("fetch", "normalise", "error")
 
 #: Where a fixture came from. **Required, with no default** — a default would
-#: let the honest-but-wrong case recur silently, which is precisely what
-#: happened when Yuki's module described hand-authored XML as "recorded".
+#: let the honest-but-wrong case recur silently: hand-authored files described
+#: as "recorded".
 PROVENANCES: tuple[str, ...] = ("recorded", "hand_authored", "derived")
 
 
@@ -106,7 +94,7 @@ class ManifestError(FixtureError):
 
 
 class UnknownSourceVersion(ManifestError):
-    """An entry names a version the connector does not declare (#2516)."""
+    """An entry names a version the connector does not declare."""
 
 
 class UnregisteredFixture(ManifestError):
@@ -198,7 +186,6 @@ def _check_provenance(connector: str, entry: FixtureEntry) -> None:
 class FixtureLibrary:
     """One host's fixture corpus: every connector in *registry*, read from its own package.
 
-    #3966 — these were module-level functions that read a process-wide registry.
     The library holds the registry it reads, so a connector author can point one
     at a registry holding only their own connector.
     """
@@ -209,10 +196,10 @@ class FixtureLibrary:
     # ── locating a connector's corpus ─────────────────────────
 
     def sub_app_dir(self, connector: str) -> Path:
-        """Filesystem directory of the connector sub-app, from its adapter module.
+        """Filesystem directory of the connector's package, from its adapter module.
 
-        Resolved rather than mapped: ``quickbooks`` lives in ``connectors/qbo/`` and
-        ``zoho_books`` in ``connectors/zoho/``, and a hand-kept slug→directory table
+        Resolved rather than mapped: ``quickbooks`` may live in ``qbo/`` and
+        ``zoho_books`` in ``zoho/``, and a hand-kept slug→directory table
         would be one more source to drift out of sync.
         """
         try:
@@ -220,19 +207,19 @@ class FixtureLibrary:
         except Exception as exc:  # noqa: BLE001 - registry raises several types
             raise ManifestError(
                 f"{connector!r} is not a registered connector code — use the registry slug "
-                f"(e.g. 'quickbooks_desktop', not 'qbd'), the same vocabulary conformance.py uses."
+                f"(e.g. 'quickbooks_desktop', not 'qbd'), the same vocabulary the conformance gate uses."
             ) from exc
         return Path(inspect.getfile(adapter_cls)).resolve().parent
 
     def fixtures_root(self, connector: str) -> Path:
-        """``connectors/<erp>/tests/fixtures/`` for *connector*."""
+        """``<connector package>/tests/fixtures/`` for *connector*."""
         return self.sub_app_dir(connector) / "tests" / FIXTURES_DIRNAME
 
     def source_versions(self, connector: str) -> list[str]:
-        """Declared version ids, for ``@pytest.mark.parametrize`` (#2516 accessor).
+        """Declared version ids, for ``@pytest.mark.parametrize``.
 
-        Reads the adapter declaration, never a literal list — that is the whole
-        point of #2516, and #2518's gate parametrises over exactly this.
+        Reads the adapter declaration, never a literal list, so a test
+        parametrised over it follows the declaration; the gate does exactly that.
         """
         try:
             adapter_cls = self.registry.get_adapter(connector)
@@ -246,11 +233,10 @@ class FixtureLibrary:
         Raises on the three ways a manifest goes quietly wrong:
 
         * an entry naming a ``source_version`` the connector does not declare
-          (#2516) — a fixture for a version we do not claim to support;
+          — a fixture for a version the connector does not claim to support;
         * a file present on disk but claimed by no entry, found with ``rglob`` and
-          not a single-level ``glob``. That is #1561's lesson, learned the
-          expensive way: ``eval/uae/_verify_fixtures.py`` used a non-recursive glob
-          and consequently only ever saw 30 of 218 fixtures;
+          not a single-level ``glob``: a non-recursive glob sees only the top
+          directory, and a checker that used one once saw 30 fixtures of 218;
         * provenance that is missing, out of vocabulary, or unevidenced.
         """
         root = self.fixtures_root(connector)
@@ -274,7 +260,7 @@ class FixtureLibrary:
                     f"{connector}: {entry.path} declares source_version={entry.source_version!r}, "
                     f"which the adapter does not declare. Declared: {sorted(declared)}. "
                     "Either the fixture is for a version we do not support, or the declaration "
-                    "is missing one (#2516)."
+                    "is missing one."
                 )
             _check_provenance(connector, entry)
             if not (root / entry.path).exists():
@@ -311,16 +297,14 @@ class FixtureLibrary:
     def versioned_vcr(self, connector: str, version_id: str, **overrides: Any):
         """A ``vcr.VCR`` pointed at one version's ``fetch/`` directory.
 
-        Generalises ``connectors/zoho/tests/test_client_vcr.py`` verbatim, including
-        ``record_mode="none"`` — a missing interaction is a hard error and the test
-        can never reach the network, which is the "without live systems" property
-        the partner claim actually asserts.
+        ``record_mode="none"``: a missing interaction is a hard error and the test
+        can never reach the network, which is what "tested without live systems"
+        has to mean.
 
-        ``vcr`` is imported **lazily and deliberately**: ``vcrpy`` is dev-only
-        (``requirements-dev.txt``) while ``connectors/base/`` is on the production
-        import path, so a module-level import would leak a dev pin into production.
-        ``import connectors.base.fixtures`` must succeed with ``requirements.txt``
-        alone, and there is a test asserting exactly that.
+        ``vcr`` is imported **lazily and deliberately**: ``vcrpy`` is an optional
+        extra (``cassettes``) while this module is on a connector's runtime import
+        path, so a module-level import would make a test-only dependency a
+        runtime one. Importing this module must succeed without it.
 
         *overrides* exists because the defaults cannot be universal — Zoho filters
         an ``organization_id`` query parameter no other connector has.

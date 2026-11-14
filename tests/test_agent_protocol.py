@@ -1,4 +1,4 @@
-"""The wire protocol between an edge agent and its gateway is one definition, the SDK's (#3979)."""
+"""The wire protocol between an edge agent and its gateway is one definition, the SDK's."""
 
 from __future__ import annotations
 

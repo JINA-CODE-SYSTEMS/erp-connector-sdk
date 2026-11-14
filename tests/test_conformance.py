@@ -1,4 +1,4 @@
-"""#3966 — the conformance gate, as the SDK holds it.
+"""The conformance gate, as the SDK holds it.
 
 The gate is what makes connectors interchangeable, so a connector written outside
 any one platform needs the same gate. It takes what it checks as an argument: a
@@ -70,7 +70,7 @@ class _Stub(BaseERPAdapter):
 
 
 class _InboundOnly(_Stub):
-    """Fetches nothing outbound: it declares INBOUND_WRITE in place of FETCH (#2646)."""
+    """Fetches nothing outbound: it declares INBOUND_WRITE in place of FETCH."""
 
     connector_type = "inbound_acme"
     capabilities = (INBOUND_WRITE, NORMALISE)

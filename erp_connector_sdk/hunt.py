@@ -1,17 +1,15 @@
-"""#2585 (epic #2583 ii) — the contract a connector's sample-hunt map is written against.
+"""The contract a connector's sample-hunt map is written against.
 
-Each connector declares, in its own sub-app, which declared cases its ERP can be
-asked for directly and which it cannot fetch at all
-(``connectors/<erp>/sample_hunt.py``, hung on the adapter class as
-``sample_hunt``). The planner (``core.onboarding.stratification``) reads that
-declaration and never the other way round, so no planner code names a connector
-(Connector Standard rule 1).
+When a host asks for a sample of an ERP's documents (to see, before going live,
+what kinds of document the ERP holds), it chooses which cases to look for. Each
+connector declares, in its own package, which declared cases its ERP can be
+asked for directly and which it cannot fetch at all (hung on the adapter class
+as ``sample_hunt``). The planner reads that declaration and never the other way
+round, so no planner code names a connector.
 
 A LEAF MODULE ON PURPOSE. Adapter modules import this at class-definition time,
-and adapters load early (``core.api.connector_poll`` imports several at module
-scope). The planner pulls in the coverage catalogue and, through it, the quality
-gate; importing that from an adapter module would make a cheap declaration
-drag the classifier into app loading. Stdlib only.
+and adapters load early. Whatever a host's planner imports must not be dragged
+in by a cheap declaration. Stdlib only.
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""Writing a received purchase document into an ERP (#3976).
+"""Writing a received purchase document into an ERP.
 
 Every other part of the contract reads from an ERP. This is the one that writes
 a document the business *received*: a supplier's invoice or credit note, booked

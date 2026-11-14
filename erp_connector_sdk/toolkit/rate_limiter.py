@@ -1,4 +1,4 @@
-"""A per-connection rate limiter for outbound ERP calls (#75, NFR-16; in the SDK since #3967).
+"""A per-connection rate limiter for outbound ERP calls.
 
 Each connector type has a ceiling in requests per minute, and a limiter is
 keyed by connector type and connection, so two connections never share a
@@ -15,7 +15,7 @@ same store draws on the same window. A host installs one with
 **With no store** the limiter is even spacing inside one process: one call
 every ``60 / rpm`` seconds. This is what a single process on a customer's own
 machine gets, and what any host gets while its store is unreachable. It is a
-different shape on purpose (#3967): an in-memory window would let a burst of
+different shape on purpose: an in-memory window would let a burst of
 ``rpm`` calls through where the spacing lets none, so the default is not a
 second window implementation.
 
@@ -29,8 +29,8 @@ shape.
 
 What a host tells the limiter
 -----------------------------
-* each connector type's ceiling, with :func:`declare_rpm` (#3996: the registry
-  tells this module; this module never asks a registry);
+* each connector type's ceiling, with :func:`declare_rpm` (the registry tells
+  this module; this module never asks a registry);
 * where the counters live, with :func:`install_store_provider`;
 * a connection's own configured ceiling, with :func:`install_rpm_resolver`,
   read by :func:`resolve_rpm`.
@@ -52,7 +52,9 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from typing import Protocol
+from typing import Any, Protocol
+
+from erp_connector_sdk._compat import _UNSET, renamed_keyword
 
 logger = logging.getLogger(__name__)
 
@@ -61,10 +63,10 @@ logger = logging.getLogger(__name__)
 # Each connector declares its own ceiling on its manifest (``default_rpm``), and
 # the host's registry calls :func:`declare_rpm` as each manifest registers.
 #
-# #3996 — told, never asked. This module used to import the registry to look the
-# ceiling up. Every driver that rate-limits imports this module, and an installer
-# ships whatever a driver can import, so that one import carried the registry and
-# everything behind it onto the customer's machine.
+# Told, never asked. Every driver that rate-limits imports this module, and an
+# installer ships whatever a driver can import, so an import of the registry
+# here would carry the registry and everything behind it onto the customer's
+# machine.
 _DECLARED_RPM: dict[str, int] = {}
 
 
@@ -249,8 +251,10 @@ class RateLimiter:
     ----------
     connector_type : str
         The connector's code.
-    tenant_connector_id : str
-        The host's id for the connection — limits are per connection.
+    connection_id : str
+        The host's id for the connection — limits are per connection. Before
+        0.4.0 this keyword was ``tenant_connector_id``; that spelling is accepted
+        with a ``DeprecationWarning`` until 0.5.0.
     rpm : int | None
         Requests per minute.  Defaults to the ``default_rpm`` the connector's manifest
         declares, else ``FALLBACK_RATE_LIMIT``.
@@ -266,17 +270,19 @@ class RateLimiter:
     def __init__(
         self,
         connector_type: str,
-        tenant_connector_id: str = "default",
+        connection_id: str = "default",
         *,
         rpm: int | None = None,
         store: CounterStore | None = None,
         clock: Callable[[], float] | None = None,
         sleep: Callable[[float], None] | None = None,
+        tenant_connector_id: Any = _UNSET,
     ) -> None:
+        connection_id = renamed_keyword("connection_id", connection_id, "tenant_connector_id", tenant_connector_id)
         self.connector_type = connector_type
-        self.tenant_connector_id = tenant_connector_id
+        self.connection_id = connection_id
         self.rpm = rpm or _declared_rpm(connector_type) or FALLBACK_RATE_LIMIT
-        self._key = f"{_KEY_PREFIX}:{connector_type}:{tenant_connector_id}"
+        self._key = f"{_KEY_PREFIX}:{connector_type}:{connection_id}"
         self._store = store
         self._clock = clock
         self._sleeper = sleep
@@ -285,9 +291,14 @@ class RateLimiter:
         self._fallback_interval = 60.0 / self.rpm
         self._last_request_ts: float = 0.0
 
-        # Adaptive backoff state (Issue #198)
+        # Adaptive backoff state
         self._base_rpm = self.rpm
         self._backoff_until: float = 0.0
+
+    @property
+    def tenant_connector_id(self) -> str:
+        """``connection_id`` under its name before 0.4.0. Read it as ``connection_id``; this goes in 0.5.0."""
+        return self.connection_id
 
     # ── time, read at the moment of use ───────────────────
 
@@ -370,7 +381,7 @@ class RateLimiter:
             self._sleep(self._fallback_interval - elapsed)
         self._last_request_ts = self._monotonic()
 
-    # ── adaptive backoff (Issue #198) ─────────────────────
+    # ── adaptive backoff ──────────────────────────────────
 
     def notify_rate_limited(self) -> None:
         """Signal that the ERP returned 429 or 503.

@@ -1,13 +1,11 @@
-"""#3967 — the connector toolkit: the helpers a connector leans on to reach its ERP.
+"""The connector toolkit: the helpers a connector leans on to reach its ERP.
 
-First part: the TLS-pinned HTTP helpers and the generic OAuth2 handler, moved
-from ``connectors/base``. Second part: the rate limiter, with its counter store
-as an interface, the GraphQL transport, the credential-blob parser and the older
-client interface.
+The TLS-pinned HTTP helpers, the generic OAuth2 handler, the rate limiter with
+its counter store as an interface, the GraphQL transport, the credential-blob
+parser and the older client interface.
 
-Two things are held here. The move forked nothing: each old path answers the
-same object. And the one policy these helpers exist for survived it: nothing
-below TLS 1.2, certificates verified, hostnames checked.
+The one policy these helpers exist for is held here: nothing below TLS 1.2,
+certificates verified, hostnames checked.
 """
 
 from __future__ import annotations
@@ -85,7 +83,7 @@ def test_rate_limiter_holds_its_ceiling_with_the_default_store():
 
     "The default store" is ``InMemoryWindowStore``, the one the SDK ships. It is
     handed to the limiter here, because a limiter with NO store keeps even spacing
-    (the next case): the design note on #3967 says why they are different shapes.
+    (the next case): the rate limiter's module docstring says why they are different shapes.
     """
     from erp_connector_sdk.toolkit.rate_limiter import WINDOW_SECONDS, InMemoryWindowStore, RateLimiter
 

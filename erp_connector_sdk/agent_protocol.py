@@ -1,4 +1,4 @@
-"""The wire protocol between an edge agent and the gateway it reports to (#249, #263, #3979).
+"""The wire protocol between an edge agent and the gateway it reports to.
 
 An edge agent runs a connector on the customer's own machine and takes its
 work from a gateway: a queue of commands, each one a call of the connector

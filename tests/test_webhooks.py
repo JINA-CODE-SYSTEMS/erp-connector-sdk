@@ -1,4 +1,4 @@
-"""The webhook receiver's types and secret helpers (#3975)."""
+"""The webhook receiver's types and secret helpers."""
 
 from __future__ import annotations
 

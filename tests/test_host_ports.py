@@ -1,4 +1,4 @@
-"""#3973 — two more ports: the host's cache, and where a connection's sync cursors are kept.
+"""Two of the ports: the host's cache, and where a connection's sync cursors are kept.
 
 A connector asks ``erp_connector_sdk.host`` and never learns where either is. With
 no host each has an in-process default, which is the whole requirement for one
@@ -278,9 +278,7 @@ def test_the_outbound_router_is_asked_at_call_time(no_host):
     assert host.outbound_route("conn-1", "https://a.example/cb", purpose="write_error").url == "https://a.example/cb"
 
 
-# ── a counter in the cache (#3974) ────────────────────────
-
-
+# ── a counter in the cache ──────────────────────────────────
 def test_the_default_cache_counts_and_refuses_a_key_it_does_not_hold():
     """``incr`` behaves as a shared cache's does: it adds to a held key, and a missing one is the caller's to start."""
     now = [0.0]
@@ -313,9 +311,7 @@ def test_the_default_cache_counts_and_refuses_a_key_it_does_not_hold():
     assert cache.get("shared") == 4000
 
 
-# ── refreshed credentials (#3974) ─────────────────────────
-
-
+# ── refreshed credentials ───────────────────────────────────
 def test_refreshed_credentials_are_kept_nowhere_until_a_host_keeps_them(no_host):
     """With no host the connector is told nothing kept them; a host installed later is the one asked."""
     fresh = {"access_token": "new", "refresh_token": "rotated"}
@@ -337,9 +333,7 @@ def test_refreshed_credentials_are_kept_nowhere_until_a_host_keeps_them(no_host)
     assert host.keep_credentials("conn-1", fresh) is False
 
 
-# ── metrics (#3974) ───────────────────────────────────────
-
-
+# ── metrics ─────────────────────────────────────────────────
 def test_a_metric_is_a_log_line_until_a_host_records_it(no_host, caplog):
     """With no host a metric is one ``metric.<name> k=v`` line, WARNING on a breach; a host installed later gets it."""
     with caplog.at_level("INFO", logger="erp_connector_sdk.metrics"):
@@ -364,9 +358,7 @@ def test_a_metric_is_a_log_line_until_a_host_records_it(no_host, caplog):
     )
 
 
-# ── add, and a detected change (#3974) ────────────────────
-
-
+# ── add, and a detected change ──────────────────────────────
 def test_the_default_cache_adds_only_when_absent():
     """``add`` is set-if-absent as one step: of two adders of a key, exactly one is told it was kept."""
     now = [0.0]
@@ -408,9 +400,7 @@ def test_a_detected_change_goes_nowhere_until_a_host_takes_it(no_host):
     assert taken == [("acme", {"entity_type": "Invoice", "entity_id": "17", "operation": "Update"})]
 
 
-# ── a list the host keeps (#3974) ─────────────────────────
-
-
+# ── a list the host keeps ───────────────────────────────────
 def test_the_default_list_store_is_a_capped_first_in_first_out_list():
     from erp_connector_sdk.host import InProcessListStore
 
@@ -438,7 +428,7 @@ def test_the_default_list_store_is_a_capped_first_in_first_out_list():
 
 
 def test_concurrent_pushes_never_exceed_the_cap():
-    """#710 as the port's rule: the cap-check and the push are one step, so the cap is a hard bound."""
+    """The port's rule: the cap-check and the push are one step, so the cap is a hard bound."""
     import threading
 
     from erp_connector_sdk.host import InProcessListStore
@@ -494,9 +484,7 @@ def test_the_list_port_is_asked_at_call_time(no_host):
     assert host.lists().length("q") == 0, "the default comes back emptied"
 
 
-# ── the party a connection issues for (#3975) ─────────────
-
-
+# ── the party a connection issues for ───────────────────────
 def test_party_defaults_are_unknown_until_a_host_answers(no_host):
     """With no host nothing is known beyond what the ERP says; a host installed later is the one asked."""
     assert host.party_defaults("conn-1") is None
@@ -524,9 +512,7 @@ def test_party_defaults_are_unknown_until_a_host_answers(no_host):
         party.tax_id = "other"
 
 
-# ── the stored connection, by its id (#3975) ──────────────
-
-
+# ── the stored connection, by its id ────────────────────────
 def test_a_stored_connection_is_not_found_until_a_host_hands_one_over(no_host):
     """With no host there are no stored connections; one the host does not know is refused loudly."""
     with pytest.raises(host.ConnectionNotFound):
@@ -559,9 +545,7 @@ def test_a_stored_connection_is_not_found_until_a_host_hands_one_over(no_host):
     assert asked == ["conn-1", "conn-2"], "asked at each call, never kept"
 
 
-# ── one stored setting of a connection (#3975) ────────────
-
-
+# ── one stored setting of a connection ──────────────────────
 def test_a_connection_setting_is_its_default_until_a_host_answers(no_host):
     assert host.connection_setting("conn-1", "status_field_id") is None
     assert host.connection_setting("conn-1", "status_field_id", "") == ""
@@ -583,9 +567,7 @@ def test_a_connection_setting_is_its_default_until_a_host_answers(no_host):
     assert asked == [("conn-1", "status_field_id"), ("conn-1", "empty"), ("conn-2", "status_field_id")]
 
 
-# ── a write-back the connector attempted (#3975) ──────────
-
-
+# ── a write-back the connector attempted ────────────────────
 def test_a_writeback_attempt_is_logged_until_a_host_listens(no_host, caplog):
     with caplog.at_level(logging.INFO, logger="erp_connector_sdk.audit"):
         host.writeback_attempted("conn-1", "INV-7", "example.write_status outcome=success", actor="example-adapter")
@@ -619,9 +601,7 @@ def test_a_writeback_attempt_is_logged_until_a_host_listens(no_host, caplog):
     assert len(heard) == 2
 
 
-# ── a document the host already holds (#3975) ─────────────
-
-
+# ── a document the host already holds ───────────────────────
 def test_no_document_is_held_until_a_host_holds_one(no_host):
     assert host.held_document("conn-1", "INV-1") is None
     assert host.held_document(None, "INV-1", pointer="row:7") is None
@@ -649,9 +629,7 @@ def test_no_document_is_held_until_a_host_holds_one(no_host):
     assert host.held_document("conn-1", "INV-1") is None
 
 
-# ── a document the ERP delivers itself (#3977) ────────────
-
-
+# ── a document the ERP delivers itself ──────────────────────
 def test_nothing_else_delivers_until_a_host_judges(no_host):
     # No host: no network to deliver twice on, so nothing is blocked, whatever the ERP says.
     verdict = host.self_delivery("example", {"registered": True})
@@ -683,9 +661,7 @@ def test_nothing_else_delivers_until_a_host_judges(no_host):
     assert host.self_delivery("example", {"registered": True}).may_dispatch is True
 
 
-# ── what a memo declares, and a tax category's rate (#3977) ──
-
-
+# ── what a memo declares, and a tax category's rate ────────────
 def test_nobody_reads_memos_or_knows_rates_until_a_host_does(no_host):
     from decimal import Decimal
 
@@ -733,9 +709,7 @@ def test_nobody_reads_memos_or_knows_rates_until_a_host_does(no_host):
     assert host.tax_rate("SA", "S") is None
 
 
-# ── a command for an edge agent (#3979) ───────────────────
-
-
+# ── a command for an edge agent ─────────────────────────────
 def test_no_host_dispatches_agent_commands(no_host):
     from erp_connector_sdk.agent_protocol import AgentDispatchError, AgentOfflineError, CommandType
 

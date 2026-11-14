@@ -1,4 +1,4 @@
-"""What a connector supplies to receive its ERP's webhooks (#2689, #3975).
+"""What a connector supplies to receive its ERP's webhooks.
 
 A host receives every ERP webhook at one address and asks the connector three
 things: is this delivery really from the ERP, what does it name, and does the

@@ -1,24 +1,22 @@
-"""Connector conformance gate — the code-based, per-connector gate against the
-Connector Development Standard (``docs/connectors/CONNECTOR_DEVELOPMENT_STANDARD.md``).
+"""Connector conformance gate — the code-based, per-connector gate every connector is held to.
 
 SCOPE / HONESTY NOTE: this is a STATIC, DECLARATION-level gate. It checks that a
 connector is registered, is a concrete ``BaseERPAdapter``, and *declares* the
-right capabilities / ships the right files — it does NOT yet instantiate the
+right capabilities / ships the right files — it does NOT instantiate the
 adapter, run ``normalise()``, or verify doc-type resolution, custom-field
-passthrough, or sandbox⇄live parity. Those behavioural checks are tracked by
-#250. So a green BASELINE means "wired up and declared correctly", NOT "proven
-to work". Don't read a passing gate as full standard-compliance.
+passthrough, or sandbox⇄live parity. The behavioural evidence is a separate
+measure (:mod:`erp_connector_sdk.conformance.fprod`). So a green BASELINE means
+"wired up and declared correctly", NOT "proven to work".
 
 Two tiers of check run against **every registered ERP connector**:
 
 * **BASELINE** — invariants every connector MUST satisfy (registered, concrete
   ``BaseERPAdapter`` subclass, declares capabilities, fetch + normalise,
-  ``ERROR_WB`` declared exactly when ``write_error`` is overridden — #3085). These
-  are ENFORCED: the pytest gate (``tests/test_conformance.py``) fails CI if any
-  connector regresses, and ``manage.py connector_gate`` exits non-zero.
+  ``ERROR_WB`` declared exactly when ``write_error`` is overridden). These are
+  ENFORCED: a host's test of the gate fails if any connector regresses.
 
-* **ADOPTION** — the newer framework requirements (#403 ingestion contract /
-  finality, #401 Capability Declaration, #270 write-back, #2516 supported source
+* **ADOPTION** — the newer requirements (the ingestion mode and the finality
+  hook, a capability declaration, status write-back, supported source
   versions). These are REPORTED
   for every connector and **ratcheted to enforced per-connector** via
   :func:`graduated`: when a connector team finishes adopting a requirement they
@@ -26,8 +24,8 @@ Two tiers of check run against **every registered ERP connector**:
   any regression. New connectors start with an empty graduated set (all adoption
   items are advisory until built).
 
-What the gate is told (#3966)
------------------------------
+What the gate is told
+---------------------
 The gate checks connectors; it does not know who hosts them. Every function takes
 a :class:`GateHost` first: the registry to check, and the three facts only a host
 knows (which connectors it can write received bills into, which adoption checks
@@ -41,9 +39,6 @@ connector author can run the gate against their own package with one call::
 with no web framework and no database. A fact the host does not give reads as
 the cautious answer: no bill writer, nothing graduated, platform evidence
 unproven.
-
-This module was ``connectors/base/conformance.py``, which is now this platform's
-binding of the gate: the same function names, bound to its own registry.
 """
 
 from __future__ import annotations
@@ -95,13 +90,13 @@ class GateHost:
 
     #: The registry whose connectors are checked.
     registry: ConnectorRegistry
-    #: The connector codes the host can write a received bill into (#2646). An
+    #: The connector codes the host can write a received bill into. An
     #: inbound-only connector passes the baseline only when its code is here.
     inbound_writer_codes: Callable[[], Collection[str]] = _nobody
     #: Per connector, the adoption checks it has graduated: a regression on one fails.
     graduated: Callable[[], Mapping[str, frozenset[str]]] = _nothing_graduated
-    #: The host's own load-test evidence file (F-PROD-02). ``None`` = the host has
-    #: none, and the platform-level check reads ``unproven``, never ``met``.
+    #: The host's own load-test evidence file (the throughput check). ``None`` = the host has
+    #: none, and the host-level check reads ``unproven``, never ``met``.
     platform_evidence: Path | None = None
     #: The fixture library to read, if the host keeps its own; by default one is
     #: made over :attr:`registry`.
@@ -115,11 +110,11 @@ class GateHost:
 
 
 # ── Scope ────────────────────────────────────────────────────────────
-# #2671 — the scope is read from the connector manifests, not typed here. A
-# manifest's ``kind`` says which tier applies: ``erp`` connectors are ERP sources
-# subject to the FULL standard; ``transport`` adapters (raw inbound channels, not
-# an ERP source) get the baseline only. A connector is in scope the moment it
-# registers — it can no longer self-register and stay ungated (#2204).
+# The scope is read from the connector manifests, not typed here. A manifest's
+# ``kind`` says which tier applies: ``erp`` connectors are ERP sources subject to
+# the FULL standard; ``transport`` adapters (raw inbound channels, not an ERP
+# source) get the baseline only. A connector is in scope the moment it
+# registers, so none can register and stay ungated.
 #
 # Read the scope through the three functions below; each asks the registry on
 # every call, so a connector registered later is seen.
@@ -156,21 +151,21 @@ class CheckResult:
 class ConformanceReport:
     connector_code: str
     results: list[CheckResult] = field(default_factory=list)
-    #: F-PROD column → ``met`` / ``failed`` / ``unproven`` (#3122). Reported, not
-    #: enforced: no connector has adopted the harness yet, and ``unproven`` is the
-    #: honest default rather than a failure.
+    #: Behavioural check → ``met`` / ``failed`` / ``unproven``. Reported, not
+    #: enforced: ``unproven`` is the honest default for a connector nobody has
+    #: run through a host's harness, not a failure.
     fprod: dict[str, str] = field(default_factory=lambda: dict.fromkeys(fprod.CHECKS, fprod.UNPROVEN))
-    #: All four readiness checks (#3127): ``fprod`` plus F-PROD-02 and F-PROD-04.
+    #: All four readiness checks: ``fprod`` plus the throughput and two-way feedback checks.
     readiness_checks: dict[str, str] = field(
         default_factory=lambda: dict.fromkeys(fprod.READINESS_CHECKS, fprod.UNPROVEN)
     )
     #: The adoption checks this connector has graduated, as the host said when the
-    #: report was made (#3966). A graduated check that fails is a regression.
+    #: report was made. A graduated check that fails is a regression.
     graduated: frozenset[str] = frozenset()
 
     @property
     def readiness(self) -> str:
-        """``ga`` / ``beta`` / ``unproven``, derived from the evidence and never stored (#3127)."""
+        """``ga`` / ``beta`` / ``unproven``, derived from the evidence and never stored."""
         return fprod.readiness(self.readiness_checks)
 
     def _level(self, level: str) -> list[CheckResult]:
@@ -198,8 +193,8 @@ class ConformanceReport:
 
 # ── Helpers ──────────────────────────────────────────────────────────
 def _sub_app_dir(adapter_cls: type) -> Path:
-    """Filesystem dir of the connector sub-app (handles slug≠dir, e.g.
-    ``quickbooks`` → ``connectors/qbo``) by reading the adapter's own module."""
+    """Filesystem dir of the connector's package (handles slug≠dir, e.g.
+    ``quickbooks`` → ``qbo/``) by reading the adapter's own module."""
     return Path(inspect.getfile(adapter_cls)).resolve().parent
 
 
@@ -224,7 +219,7 @@ def erp_connector_codes(host: GateHost) -> list[str]:
 
 # ── The checks ───────────────────────────────────────────────────────
 def _has_bill_writer(host: GateHost, code: str) -> bool:
-    """#2646 — can the host write a received bill into *code*? Asked of the host: only
+    """Can the host write a received bill into *code*? Asked of the host: only
     it knows which connectors it has an inbound bill writer for."""
     return code in host.inbound_writer_codes()
 
@@ -267,7 +262,7 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
     )
     caps = tuple(getattr(adapter_cls, "capabilities", ()) or ())
     add("declares_capabilities", BASELINE, len(caps) > 0, "" if caps else "capabilities tuple is empty")
-    # #2646 — an inbound-only connector (Yuki) fetches nothing outbound, so it
+    # An inbound-only connector (Yuki) fetches nothing outbound, so it
     # declares INBOUND_WRITE in place of FETCH. The flag alone proves nothing:
     # it counts only together with a bill writer registered for this code.
     # NORMALISE is required either way.
@@ -285,12 +280,11 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
     else:
         fetch_detail = f"{code}: capabilities missing FETCH (or INBOUND_WRITE with a registered bill writer): {caps}"
     add("declares_fetch_and_normalise", BASELINE, has_fetch_norm, fetch_detail)
-    # #3085 — ERROR_WB and a real write_error override travel together, and this
-    # is BASELINE, not ADOPTION: every caller (handoff.tasks.write_error_to_erp,
-    # connectors.base.writer) asks supports(ERROR_WB) first, so an override
-    # without the flag is unreachable code (four connectors shipped exactly
-    # that), and a flag over the base no-op advertises an error write-back that
-    # writes nothing. Connectors that write no errors declare neither.
+    # ERROR_WB and a real write_error override travel together, and this is
+    # BASELINE, not ADOPTION: a host asks supports(ERROR_WB) before it calls
+    # write_error, so an override without the flag is unreachable code, and a
+    # flag over the base no-op advertises an error write-back that writes
+    # nothing. Connectors that write no errors declare neither.
     ewb_declared = ERROR_WB in caps
     ewb_overrides = is_sub and adapter_cls.write_error is not BaseERPAdapter.write_error
     ewb_consistent = ewb_declared == ewb_overrides
@@ -301,17 +295,17 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
         ""
         if ewb_consistent
         else f"{code}: ERROR_WB declared={ewb_declared} but write_error overridden={ewb_overrides} — "
-        f"declare the flag exactly when write_error is overridden (#3085)",
+        f"declare the flag exactly when write_error is overridden",
     )
 
     # ADOPTION (advisory unless graduated)
     cap_md = (_sub_app_dir(adapter_cls) / "CAPABILITIES.md").exists()
-    add("capabilities_md", ADOPTION, cap_md, "" if cap_md else "no CAPABILITIES.md in the connector sub-app (#401 §2)")
+    add("capabilities_md", ADOPTION, cap_md, "" if cap_md else "no CAPABILITIES.md in the connector's package")
     # Require an OWN is_dispatchable, compared against the base — so that adding
     # a BaseERPAdapter default later can't silently green every connector at once
     # (and can't hide a connector that deleted its override after graduating).
     # NOTE: still only checks PRESENCE, not that it returns False for drafts —
-    # behavioural verification is #250.
+    # that is behavioural, and this gate is static.
     base_fin = getattr(BaseERPAdapter, "is_dispatchable", None)
     own_fin = getattr(adapter_cls, "is_dispatchable", None)
     has_finality = callable(own_fin) and own_fin is not base_fin
@@ -319,14 +313,14 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
         "finality_hook",
         ADOPTION,
         has_finality,
-        "" if has_finality else "no own is_dispatchable() finality gate (#403 §3)",
+        "" if has_finality else "no own is_dispatchable() finality gate",
     )
     ingestion = POLL in caps or EVENT in caps
     add(
         "ingestion_declared",
         ADOPTION,
         ingestion,
-        "" if ingestion else "declares neither POLL nor EVENT in capabilities (#403 §3)",
+        "" if ingestion else "declares neither POLL nor EVENT in capabilities",
     )
     # Declared AND actually overrides the base no-op — a STATUS_WB flag sitting
     # over the inherited no-op write_status would write nothing back.
@@ -335,11 +329,11 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
         "status_writeback",
         ADOPTION,
         writeback,
-        "" if writeback else "STATUS_WB not declared OR write_status not overridden (#270 §11)",
+        "" if writeback else "STATUS_WB not declared OR write_status not overridden",
     )
-    # Multi-company (F-MC-01 / #252): the MC flag and a real
-    # resolve_company_context override must travel together — a flag over the
-    # base no-op resolves every invoice to the parent's TRN; an override without
+    # Multi-company: the MC flag and a real resolve_company_context override
+    # must travel together — a flag over the base no-op resolves every invoice
+    # to the parent's tax number; an override without
     # the flag is never consulted as multi-company. Connectors that are NOT
     # multi-company declare neither and pass (the requirement is optional, but
     # consistency is enforced once adopted).
@@ -353,9 +347,9 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
         ""
         if mc_consistent
         else f"MC declared but resolve_company_context not overridden (or vice-versa): "
-        f"declared={mc_declared} overrides={mc_overrides} (#252)",
+        f"declared={mc_declared} overrides={mc_overrides}",
     )
-    # #3063 — the BRANCH_KEY flag and a real resolve_branch_key override
+    # The BRANCH_KEY flag and a real resolve_branch_key override
     # travel together, for the same reason MC and resolve_company_context do:
     # a flag over the base no-op would claim a key the connector never reads.
     bk_declared = BRANCH_KEY in caps
@@ -368,9 +362,9 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
         ""
         if bk_consistent
         else f"BRANCH_KEY declared but resolve_branch_key not overridden (or vice-versa): "
-        f"declared={bk_declared} overrides={bk_overrides} (#3063)",
+        f"declared={bk_declared} overrides={bk_overrides}",
     )
-    # #3970 — whole books. For each direction the flag, a real override of the
+    # Whole books. For each direction the flag, a real override of the
     # method and a non-empty set of known kinds travel together, for the reason
     # MC and BRANCH_KEY do: a flag over the base method claims books the connector
     # never reads (or refuses every write), and an override without the flag is
@@ -384,16 +378,16 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
             "BOOKS_NO_LOOKUP declared without BOOKS_WRITE: there is no write to de-duplicate",
         )
     add("books_write", ADOPTION, write_ok, write_detail)
-    # Supported source versions (#2516 / Item 54 Q22). Declaration-level only,
-    # like everything else here: it checks the connector SAYS which versions it
-    # works against, in a shape a test can parametrise over — not that it does.
-    # Fixture coverage per declared version is #2518's `fixtures_per_version`.
+    # Supported source versions. Declaration-level only, like everything else
+    # here: it checks the connector SAYS which versions it works against, in a
+    # shape a test can parametrise over — not that it does. Fixture coverage per
+    # declared version is the next check, `fixtures_per_version`.
     #
     # There is deliberately no VERSIONLESS escape hatch. An evergreen SaaS with
     # no pinnable release still declares ONE entry with kind="api_version"
     # (Zoho, QBO, Oracle, NetSuite all do) — otherwise the fixture layout has a
     # hole exactly where the connectors with the least version discipline are,
-    # and #2517's `<version_id>/` directory has nothing to key on.
+    # and the fixture library's `<version_id>/` directory has nothing to key on.
     version_problems = validate_declaration(code, tuple(getattr(adapter_cls, "supported_versions", ()) or ()))
     add(
         "versions_declared",
@@ -401,15 +395,15 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
         not version_problems,
         "; ".join(version_problems),
     )
-    # Fixture coverage per declared version (#2518 — Item 54 / Q22). Declaring a
-    # version costs nothing today: `supported_versions` is read by the catalogue
-    # and by nothing that checks a fixture exists behind it, so a connector can
-    # grow its partner-facing list while its coverage does not move.
+    # Fixture coverage per declared version. Declaring a version costs nothing
+    # otherwise: `supported_versions` is read by a host's catalogue and by
+    # nothing that checks a fixture exists behind it, so a connector could grow
+    # its published list while its coverage does not move.
     #
-    # Filesystem-only, deliberately: `check_connector` runs from a management
-    # command and a test gate with no database, so this must not touch the ORM
-    # or the network. It reads the manifest through #2517's loader — never a
-    # literal fixture path.
+    # Filesystem-only, deliberately: `check_connector` runs from a command line
+    # and a test with no database, so this must not touch a database or the
+    # network. It reads the manifest through the fixture library's loader —
+    # never a literal fixture path.
     add("fixtures_per_version", ADOPTION, *_fixture_coverage(host, code))
 
     return report
@@ -418,7 +412,7 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
 def _books_consistent(
     adapter_cls: type, caps: tuple[str, ...], flag: str, method: str, kinds_attr: str
 ) -> tuple[bool, str]:
-    """#3970 — do *flag*, an override of *method* and a non-empty, known set of kinds travel together?"""
+    """Do *flag*, an override of *method* and a non-empty, known set of kinds travel together?"""
     declared = flag in caps
     overrides = getattr(adapter_cls, method, None) is not getattr(BaseERPAdapter, method)
     raw_kinds = getattr(adapter_cls, kinds_attr, None) or ()
@@ -431,7 +425,7 @@ def _books_consistent(
         problems.append(f"{flag} declared={declared} but {kinds_attr}={sorted(str(k) for k in kinds)}")
     if unknown:
         problems.append(f"{kinds_attr} names unknown kinds {unknown}; known: {list(RECORD_KINDS)}")
-    return (not problems), ("; ".join(problems) + " (#3970)" if problems else "")
+    return (not problems), "; ".join(problems)
 
 
 def _fixture_coverage(host: GateHost, code: str) -> tuple[bool, str]:
@@ -496,7 +490,7 @@ def format_matrix_markdown(reports: list[ConformanceReport]) -> str:
 
 
 def format_fprod_markdown(reports: list[ConformanceReport]) -> str:
-    """The F-PROD columns, one row per connector (#3122), then its readiness (#3127)."""
+    """The behavioural checks, one row per connector, then its readiness."""
     checks = list(fprod.CHECKS)
     rows = ["| connector | " + " | ".join(checks) + " | readiness |", "|" + "---|" * (len(checks) + 2)]
     for rep in reports:
@@ -506,7 +500,7 @@ def format_fprod_markdown(reports: list[ConformanceReport]) -> str:
 
 
 def readiness_for(host: GateHost, code: str) -> str:
-    """One connector's readiness from its evidence (#3127). Filesystem only, like the gate."""
+    """One connector's readiness from its evidence. Filesystem only, like the gate."""
     return fprod.readiness(readiness_checks_for(host, code))
 
 
@@ -524,14 +518,13 @@ def readiness_checks_for(host: GateHost, code: str) -> dict[str, str]:
 def format_fprod_section(reports: list[ConformanceReport]) -> list[str]:
     met = sum(1 for rep in reports if all(v == fprod.MET for v in rep.fprod.values()))
     return [
-        "## Production readiness (F-PROD)",
+        "## Production readiness",
         "",
         "Behavioural evidence, unlike the static checks above: each connector's own fixtures run",
-        "through the real pipeline, poller and delivery task in",
-        "`connectors/<erp>/tests/test_production_readiness.py`, which subclasses the shared harness",
-        "`connectors/base/tests/production_readiness.py` (#3122, epic #250).",
+        "through the host's real pipeline, poller and delivery task, in an adopter test the host",
+        "keeps for that connector.",
         "",
-        f"**{met} of {len(reports)} connectors meet every F-PROD check recorded here.**",
+        f"**{met} of {len(reports)} connectors meet every behavioural check recorded here.**",
         "",
         format_fprod_markdown(reports),
         "",
@@ -545,44 +538,41 @@ def format_fprod_section(reports: list[ConformanceReport]) -> list[str]:
         "`met` means the adopter's run recorded a pass. `unproven` means there is no adopter or no",
         "recorded result, and is never read as `met`. `failed` means a recorded run failed.",
         "",
-        "**readiness** (#3127) is derived from four checks and is never set by hand: `ga` when",
-        "F-PROD-01, F-PROD-02, F-PROD-03 and F-PROD-04 are all `met`, `beta` when some are, `unproven`",
-        "when none are. F-PROD-02 (throughput) is the platform's nightly run, recorded in",
-        "`loadtests/production_readiness.json`; F-PROD-04 (two-way feedback) is recorded in the",
-        "connector's own evidence once it can run against a live ERP. Until each is recorded it reads",
-        "`unproven`, so no connector reads `ga` yet. It is separate from the catalogue's `maturity`",
-        "(#2688), which alone decides whether received bills are written without review.",
-        "F-PROD-05 (self-service onboarding) is a platform check and is not a connector column.",
+        "**readiness** is derived from four checks and is never set by hand: `ga` when all four",
+        "are `met`, `beta` when some are, `unproven` when none are. The throughput check is the",
+        "host's own load-test run, recorded in an evidence file the host names; the two-way feedback",
+        "check is recorded in the connector's own evidence once it can run against a live ERP. Until",
+        "each is recorded it reads `unproven`. Readiness is separate from any maturity a host's",
+        "catalogue keeps.",
         "",
     ]
 
 
 #: What each check id means, for the legend. Keys must cover ALL_CHECK_IDS —
-#: `test_conformance.py` asserts that, so a new check cannot ship undocumented.
+#: the tests assert that, so a new check cannot ship undocumented.
 CHECK_DESCRIPTIONS: dict[str, str] = {
-    "registered": "Registers itself into `connector_registry` from its `AppConfig.ready()`",
+    "registered": "Is registered in the host's connector registry",
     "subclasses_base": "Adapter subclasses `BaseERPAdapter`",
     "concrete": "Adapter is concrete (no abstract methods left over)",
     "connector_type_matches": "`adapter.connector_type` matches its registry key",
     "declares_capabilities": "Declares a non-empty `capabilities` tuple",
     "declares_fetch_and_normalise": (
         "Declares `NORMALISE` and `FETCH` — or, for an inbound-only connector, `INBOUND_WRITE` "
-        "with a registered inbound bill writer (#2646)"
+        "with a registered inbound bill writer"
     ),
-    "error_writeback": "Declares `ERROR_WB` exactly when it overrides `write_error` — neither or both (#3085)",
-    "capabilities_md": "Ships a `CAPABILITIES.md` declaration (#401)",
-    "finality_hook": "Overrides `is_dispatchable` — never dispatches a non-final document (#403)",
-    "ingestion_declared": "Declares its ingestion mode: `POLL`, `EVENT`, or both (#403)",
-    "status_writeback": "Declares `STATUS_WB` *and* overrides `write_status` (#270 §11)",
+    "error_writeback": "Declares `ERROR_WB` exactly when it overrides `write_error` — neither or both",
+    "capabilities_md": "Ships a `CAPABILITIES.md` declaration",
+    "finality_hook": "Overrides `is_dispatchable` — never dispatches a non-final document",
+    "ingestion_declared": "Declares its ingestion mode: `POLL`, `EVENT`, or both",
+    "status_writeback": "Declares `STATUS_WB` *and* overrides `write_status`",
     "mc_company_context": "Honours multi-company context (`MC`) where the ERP has one",
-    "branch_key": "Declares `BRANCH_KEY` exactly when it overrides `resolve_branch_key` — neither or both (#3063)",
+    "branch_key": "Declares `BRANCH_KEY` exactly when it overrides `resolve_branch_key` — neither or both",
     "books_read": (
-        "Declares `BOOKS_READ`, overrides `read_records` and names the record kinds it reads — all three or none (#3970)"
+        "Declares `BOOKS_READ`, overrides `read_records` and names the record kinds it reads — all three or none"
     ),
     "books_write": (
-        "Declares `BOOKS_WRITE`, overrides `write_record` and names the record kinds it writes — all three or none "
-        "(#3970)"
+        "Declares `BOOKS_WRITE`, overrides `write_record` and names the record kinds it writes — all three or none"
     ),
-    "versions_declared": "Declares `supported_versions` (#2516)",
-    "fixtures_per_version": "Ships a normaliser fixture per declared source version (#2516)",
+    "versions_declared": "Declares `supported_versions`",
+    "fixtures_per_version": "Ships a normaliser fixture per declared source version",
 }

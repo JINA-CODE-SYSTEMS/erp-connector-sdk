@@ -1,17 +1,12 @@
-"""Machine-readable supported-source-version declarations (#2516 — Item 54 / Q22).
+"""Machine-readable supported-source-version declarations.
 
-    "…tested against every supported source version"
+A claim like "tested against every supported source version" needs one answer
+to "which versions are supported?". Without a declaration there are several,
+scattered, and the one a customer sees can be the worst of them: a catalogue
+falling back to its own row's version number reports an internal sequence
+number to customers as if it were an ERP release.
 
-    — JCS partner response to Dariba Technologies LLC, Item 54 (Q22)
-
-Before this, "which versions do we support?" had **five** answers scattered
-across the codebase, and the one a customer actually saw was the worst of them:
-``versions_for()`` fell back to the catalogue row's ``version`` whenever a connector
-had no ``CONNECTOR_VERSIONS`` entry, so **Tally was reported to customers as
-"v2.3"** — an internal seed sequence number, not a Tally release. Three
-Capability Declarations already warned about exactly this leak.
-
-A version is now declared once, on the adapter, as data:
+A version is declared once, on the adapter, as data:
 
     class TallyAdapter(BaseERPAdapter):
         supported_versions = (
@@ -21,11 +16,11 @@ A version is now declared once, on the adapter, as data:
 
 ``id`` is load-bearing, not decoration. It is:
 
-* the **fixture directory name** the versioned fixture library keys on (#2517);
-* the **parametrise value** the CI coverage gate iterates (#2518);
+* the **fixture directory name** the versioned fixture library keys on;
+* the **parametrise value** a test iterates when it covers every declared version;
 * the token a ``CAPABILITIES.md`` declaration is matched against by **set
-  equality** (#2516) — not substring matching. Prose matching is how five
-  sources drifted apart in the first place.
+  equality** — not substring matching. Prose matching is how separate
+  sources drift apart unnoticed.
 
 Hence the slug constraint: a label like ``"TallyPrime 4.1"`` cannot be a
 directory name, and a directory name is a poor thing to show a partner.
@@ -35,7 +30,7 @@ directory name, and a directory name is a poor thing to show a partner.
 expressed by enumeration. ``is_floor`` says the entry is open-ended: everything
 at or above it is in scope.
 
-**Two axes, one entry** (#2516's QBD decision, Option C). QuickBooks Desktop is
+**Two axes, one entry.** QuickBooks Desktop is
 the case where the version a partner reads and the version the code varies on
 are different things: a reader wants "QuickBooks Enterprise 2024", while what
 actually changes the bytes is the qbXML schema. Declaring only the wire schema
@@ -49,8 +44,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-#: Fixture-directory-safe. Enforced, because #2517 turns this into a path and
-#: #2518 turns it into a test id.
+#: Fixture-directory-safe. Enforced, because the fixture library turns this into
+#: a path and a parametrised test turns it into a test id.
 _ID_RE = re.compile(r"^[a-z0-9_]+$")
 
 #: What kind of thing the version identifies. An evergreen SaaS has no release
@@ -91,7 +86,7 @@ class SourceVersion:
         if not _ID_RE.match(self.id or ""):
             raise ValueError(
                 f"SourceVersion id {self.id!r} must match {_ID_RE.pattern} — it becomes a "
-                "fixture directory name (#2517) and a CI test id (#2518)."
+                "fixture directory name and a test id."
             )
         if not (self.label or "").strip():
             raise ValueError(f"SourceVersion {self.id!r} needs a partner-facing label.")
@@ -133,13 +128,13 @@ def validate_declaration(connector_type: str, versions: tuple[SourceVersion, ...
             f"{connector_type}: every declared version is eol — the connector supports nothing. "
             "(`best_effort` is a legitimate whole-connector state and is NOT a problem here: it "
             "means shipped and expected to work but not yet covered by the fixture gate, which is "
-            "the honest state of any connector awaiting its #2518 backfill. Only a declaration "
+            "the honest state of any connector still awaiting its fixtures. Only a declaration "
             "made entirely of dead versions is broken.)"
         )
     return problems
 
 
-# ── Comparing a DETECTED version against the declaration (#2511) ────
+# ── Comparing a DETECTED version against the declaration ────────────
 #
 # A template keyed on "(source system, source system version, jurisdiction)"
 # cannot be selected without a detected version, and comparing one is harder
@@ -198,10 +193,9 @@ def matches_declared(detected: str, versions: tuple[SourceVersion, ...]) -> bool
     ``odoo_18_0``, and a declared floor like ``erpnext_v15`` matches a detected
     ``"15.45.1"``. Prefix rather than equality because an ERP reports a patch
     level and a declaration names a series; requiring equality would reject
-    every real-world tenant.
+    every real-world installation.
 
-    Deliberately permissive: this feeds a warning, never a block (#416's
-    warn-don't-block stance is unchanged). A false "supported" is a missed
+    Deliberately permissive: this feeds a warning, never a block. A false "supported" is a missed
     warning; a false "unsupported" is a warning on every authenticate, which
     teaches operators to ignore it.
     """
@@ -221,18 +215,16 @@ def matches_declared(detected: str, versions: tuple[SourceVersion, ...]) -> bool
     return any(found.startswith(token.lstrip("v")) or token.lstrip("v").startswith(found) for token in tokens)
 
 
-# ── CAPABILITIES.md ⇄ adapter sync (#2516 scope item 4) ─────────────
+# ── CAPABILITIES.md ⇄ adapter sync ─────────────────────────────────
 #
 # The declaration lives in two places by design: the adapter (what code reads)
 # and the Capability Declaration (what a reviewer reads, and what the standard
-# makes PR-blocking). Two places drift, which is how this ticket's five sources
-# came to disagree — so they are compared by SET EQUALITY on the ids, not by
-# substring matching on the prose. Prose matching is what let the drift hide.
+# makes a review requirement). Two places drift, so they are compared by SET
+# EQUALITY on the ids, not by substring matching on the prose. Prose matching
+# is what lets drift hide.
 #
-# Deliberately a token scan, not a YAML parse: `PyYAML` is not a declared
-# dependency of this package (it is present only transitively), and
-# `connectors/base/` is on the production import path. Modelled on
-# `_parse_capabilities_md_regions` in connectors/viewsets/wizard.py.
+# Deliberately a token scan, not a YAML parse: `PyYAML` is not a dependency of
+# this package, and this module is on a connector's runtime import path.
 
 #: The Capability Declaration row this module reads.
 CAPABILITIES_ROW = "supported_versions"
@@ -244,8 +236,7 @@ def parse_capabilities_versions(text: str) -> frozenset[str] | None:
     """Version ids declared by a ``CAPABILITIES.md`` body.
 
     Returns ``None`` when the file carries **no machine-readable list** — either
-    the row is absent entirely, or it is still the free-text prose this ticket
-    replaces. The caller decides whether that is a failure; it is not one for a
+    the row is absent entirely, or it is still free-text prose. The caller decides whether that is a failure; it is not one for a
     connector that has not adopted yet, and it *is* one for a connector that has
     graduated ``versions_declared``.
 

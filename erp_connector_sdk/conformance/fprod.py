@@ -1,26 +1,30 @@
-"""F-PROD production-readiness evidence, as ``connector_gate`` reads it (#3122, epic #250).
+"""Production-readiness evidence, as the conformance gate reads it.
 
 The conformance gate in :mod:`erp_connector_sdk.conformance.gate` is static: it checks
-what a connector *declares*. The F-PROD checks are behavioural: they run a
-connector's own fixtures through the real pipeline, poller and delivery task
-(``connectors/base/tests/production_readiness.py``). This module is the seam
-between the two. The harness writes a per-connector evidence file; the gate
-reads it and reports each check as ``met``, ``failed`` or ``unproven``.
+what a connector *declares*. The production-readiness checks are behavioural: a
+host's harness runs a connector's own fixtures through the host's real pipeline,
+poller and delivery task. This module is the seam between the two. The harness
+writes a per-connector evidence file; the gate reads it and reports each check as
+``met``, ``failed`` or ``unproven``.
+
+The check and scenario ids (``F-PROD-01`` … ``F-PROD-04``) are keys in evidence
+files that hosts and connectors have already recorded, so they keep their
+spelling: renaming one would turn every recorded result into ``unproven``.
 
 Three rules make the result honest:
 
 * **No adopter, no claim.** A connector is ``unproven`` on every check unless
-  its sub-app ships ``tests/test_production_readiness.py``, whatever an
+  its adopter test (``tests/test_production_readiness.py``) exists, whatever an
   evidence file says. Deleting the adopter cannot leave a ``met`` behind.
 * **Absent is unproven, never met.** A missing file, a missing check, or a
   value this module does not recognise all read ``unproven``.
-* **A group is only as good as its weakest part.** F-PROD-03 has three
-  scenarios; it is ``met`` only when all three are, and ``failed`` if any is.
+* **A group is only as good as its weakest part.** The resilience check has
+  three scenarios; it is ``met`` only when all three are, and ``failed`` if any is.
 
 Like the rest of the gate, this is filesystem-only and deterministic: no ORM,
-no network, no timestamps. The committed adoption matrix is compared byte for
-byte against a fresh render (#2654), so anything here that varied between runs
-would fail CI for no reason.
+no network, no timestamps. A host may commit the rendered matrix and compare it
+byte for byte against a fresh render, so anything here that varied between runs
+would fail that comparison for no reason.
 """
 
 from __future__ import annotations
@@ -35,7 +39,7 @@ FAILED = "failed"
 UNPROVEN = "unproven"
 STATUSES: frozenset[str] = frozenset({MET, FAILED, UNPROVEN})
 
-#: The evidence file, in the connector's own sub-app directory.
+#: The evidence file, in the connector's own directory.
 EVIDENCE_FILENAME = "production_readiness.json"
 #: The adopter module whose presence is required before any ``met`` counts.
 ADOPTER_RELPATH = Path("tests") / "test_production_readiness.py"
@@ -46,7 +50,7 @@ RECORD_ENV = "FPROD_RECORD_EVIDENCE"
 SCENARIOS: dict[str, str] = {
     "F-PROD-01": "Weird invoice: 30+ lines, mixed tax, foreign currency, custom fields, linked credit note",
     "F-PROD-03a": "ERP unreachable for 30 minutes: nothing lost, the cursor never skips",
-    "F-PROD-03b": "ASP returns 500: retried, sent exactly once, one handoff record",
+    "F-PROD-03b": "The receiving service returns 500: retried, sent exactly once, one delivery record",
     "F-PROD-03c": "One malformed invoice in a batch fails alone",
 }
 
@@ -127,7 +131,7 @@ def roll_up(scenarios: dict[str, str]) -> dict[str, str]:
 
 
 def read_checks(where: Path | ReadinessFiles) -> dict[str, str]:
-    """The F-PROD columns for one connector: its own directory, or the host's two files."""
+    """The behavioural columns for one connector: its own directory, or the host's two files."""
     return roll_up(read_scenarios(where))
 
 
@@ -162,17 +166,17 @@ def recording_enabled() -> bool:
     return os.environ.get(RECORD_ENV, "").strip() == "1"
 
 
-# ── Readiness: one word for how proven a connector is (#3127) ─────────
-#: The four checks a connector must meet before it reads ``ga``. F-PROD-01 and
-#: F-PROD-03 come from the connector's own evidence (above). F-PROD-02 is the
-#: host platform's nightly throughput run, recorded once for every connector in
-#: an evidence file of the host's own, which the host passes in (#3966). F-PROD-04 (two-way feedback against a live
-#: ERP) is a scenario the connector's evidence may carry once it can be run.
+# ── Readiness: one word for how proven a connector is ─────────
+#: The four checks a connector must meet before it reads ``ga``. The first and
+#: third come from the connector's own evidence (above). The second is the host's
+#: own throughput run, recorded once for every connector in an evidence file of
+#: the host's own, which the host passes in. The fourth (two-way feedback against
+#: a live ERP) is a scenario the connector's evidence may carry once it can be run.
 READINESS_CHECKS: tuple[str, ...] = ("F-PROD-01", "F-PROD-02", "F-PROD-03", "F-PROD-04")
 
-#: The readiness values. Deliberately the same words as the catalogue row's ``maturity``
-#: (#2688), so a later switch of ``maturity`` to follow ``readiness`` is a copy,
-#: not a translation. ``readiness`` is never stored: it is read from evidence.
+#: The readiness values. Deliberately the same words a host's catalogue may use for a
+#: connector's maturity, so following ``readiness`` there is a copy, not a
+#: translation. ``readiness`` is never stored: it is read from evidence.
 GA = "ga"
 BETA = "beta"
 READINESS_VALUES: tuple[str, ...] = (GA, BETA, UNPROVEN)
@@ -193,15 +197,15 @@ def read_readiness_checks(where: Path | ReadinessFiles, platform_path: Path | No
     """All four readiness checks for one connector.
 
     No adopter, no claim, here too: without the connector's own adopter every
-    check reads ``unproven``, including the platform-wide F-PROD-02. A fast
-    platform says nothing about a connector nobody has run.
+    check reads ``unproven``, including the host-wide throughput check. A fast
+    host says nothing about a connector nobody has run.
     """
     checks = dict.fromkeys(READINESS_CHECKS, UNPROVEN)
     if not has_adopter(where):
         return checks
     checks.update(read_checks(where))
-    # #3966 — the platform's evidence is the host's to point at. With none passed
-    # the platform-level check stays unproven: it is never met by default.
+    # The host's evidence is the host's to point at. With none passed the
+    # host-level check stays unproven: it is never met by default.
     if platform_path is not None:
         checks["F-PROD-02"] = _recorded_status(platform_path, "F-PROD-02")
     checks["F-PROD-04"] = _recorded_status(_files(where).evidence, "F-PROD-04")

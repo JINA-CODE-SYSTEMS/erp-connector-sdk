@@ -1,19 +1,13 @@
-"""#3964 — the base normaliser, the review-flag vocabulary and the money helpers live in the SDK.
+"""The base normaliser, the review-flag vocabulary and the money helpers.
 
 Every ERP normaliser subclasses ``BaseNormaliser``, declares its ``ReviewFlag``s and
-carries money through the helpers, so all three are connector contract. They came
-from ``connectors/normalisation`` and ``core``; the old paths re-export for one
-release. What must stay true:
+carries money through the helpers, so all three are connector contract. What must
+stay true:
 
-* **Nothing forked.** Each moved name is one object under both paths, and the
-  review-flag declaration registry is one registry whichever path registered.
-* **The split of the review-flag module holds.** The connector's vocabulary is
-  here; the flag the engine stamps itself and the building of review rows stayed
-  in ``core``. The SDK declares no flag of its own.
+* **The review-flag declaration registry is one registry**, whichever module registered.
+* **The SDK holds the vocabulary only.** What a host does with a raised flag, and
+  any flag a host stamps itself, are the host's. The SDK declares no flag of its own.
 * **The money helpers answer as they did.**
-
-The cases that import the old paths are about this repository, not about the SDK.
-They stay behind when the package is extracted (#3988).
 """
 
 from __future__ import annotations

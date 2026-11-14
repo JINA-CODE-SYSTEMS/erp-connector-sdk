@@ -1,13 +1,13 @@
-"""The stored connection a host hands a connector (#3975).
+"""The stored connection a host hands a connector.
 
 A connector that refreshes an OAuth token has to put the new token somewhere
 that outlives the process, and the host is where connections are stored. So the
 host hands the connector an object for the connection it is working on, and the
 connector reads its credentials from it and saves them back.
 
-On the platform this was written against, that object is a row of the host's
-own database model, and connector modules named that model in their
-annotations, which is the one thing a connector must not know. This protocol is
+On a typical host that object is a row of the host's own database model, and a
+connector that named that model in its annotations would know the one thing a
+connector must not know. This protocol is
 what those functions actually use, named here so that the dependency is on a
 shape the SDK defines and any host can supply.
 

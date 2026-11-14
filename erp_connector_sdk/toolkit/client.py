@@ -1,4 +1,4 @@
-"""Abstract base class for ERP API clients (the older client interface; in the SDK's toolkit since #3967).
+"""Abstract base class for ERP API clients (the older client interface).
 
 Five connectors' clients still extend it. The adapter contract
 (:mod:`erp_connector_sdk.adapter`) superseded it for everything a host calls;

@@ -1,21 +1,18 @@
 """
 NormalisedInvoice — intermediate connector output format.
 
-Issue #15: NormalisedInvoice schema.
-PRD §7.5.
-
 The NormalisedInvoice is the intermediate representation every connector
-produces. It carries **raw ERP data** in a standardised shape — it is
-**not yet CIM**. The Mapping Resolution Engine later transforms
-NormalisedInvoice → CIM.
+produces. It carries **raw ERP data** in a standardised shape — it is **not
+yet a semantic model** of an invoice. Whatever consumes it (a host's mapping
+step) decides what each field means.
 
-Key differences from CIM (PRD §7.5):
-  • Preserves ERP field names — it's a structured dump, not a semantic mapping.
-  • One ERP field may map to zero or many CIM fields (the mapping engine decides).
+What that implies:
+  • It preserves ERP field names — it's a structured dump, not a semantic mapping.
+  • One ERP field may map to zero or many fields downstream (the consumer decides).
   • Extension fields are first-class citizens, not afterthoughts.
-  • No validation is applied at this stage — that happens after CIM construction.
+  • No validation is applied at this stage — that happens downstream.
 
-All dict/list fields default to empty per acceptance criteria.
+All dict/list fields default to empty.
 """
 
 from __future__ import annotations
@@ -26,20 +23,19 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 # ── Known connector codes ──────────────────────────────────
-# source_connector is validated against this set (AC-4).
+# source_connector is validated against this set.
 #
-# #2671 — the set is no longer typed here. It is FED: every connector manifest
-# registered with ``connectors.base.registry`` (from each sub-app's
-# ``AppConfig.ready()``, catalogue-only entries included) adds its code and its
-# aliases through :func:`register_connector_codes`. This module stays free of
-# the web framework and of ``connectors`` — it only holds what it is told — so the list of
-# connectors has one home, and adding an ERP no longer means editing the kernel.
+# The set is not typed here. It is FED: every connector manifest a host
+# registers (catalogue-only entries included) adds its code and its aliases
+# through :func:`register_connector_codes`. This module holds only what it is
+# told, so the list of connectors has one home, and adding an ERP never means
+# editing this file.
 #
 # The object is mutated in place and never rebound, so a module that imported
 # the name keeps seeing the current set.
 
 KNOWN_CONNECTOR_CODES: set[str] = set()
-"""Every connector code the running process has registered (#2671)."""
+"""Every connector code the running process has registered."""
 
 
 def register_connector_codes(*codes: str) -> None:
@@ -59,13 +55,12 @@ class NormalisedInvoice(BaseModel):
     """
     Intermediate connector output format.
 
-    Issue #15 — PRD §7.5.
-    Every ERP connector normalises raw API responses into this structure.
-    The Mapping Resolution Engine then transforms NormalisedInvoice → CIM.
+    Every ERP connector normalises raw API responses into this structure,
+    and a host's mapping step decides what it means.
 
-    All dict/list fields default to empty (AC-2).
-    ``extensions`` is keyed by ``entity.field`` path (AC-3).
-    ``source_connector`` is validated against known connector codes (AC-4).
+    All dict/list fields default to empty.
+    ``extensions`` is keyed by ``entity.field`` path.
+    ``source_connector`` is validated against known connector codes.
     """
 
     # ── Identity / provenance ─────────────────────────────
@@ -168,7 +163,7 @@ class NormalisedInvoice(BaseModel):
         description=(
             "The raw ERP record as fetched, BEFORE normalisation/preprocess — "
             "retained so adapter-side hooks that must read native ERP field names "
-            "(notably resolve_company_context for F-MC-01/#252) get the same shape "
+            "(notably resolve_company_context, for multi-company instances) get the same shape "
             "the sandbox preview passes, keeping sandbox == live. Populated centrally "
             "by BaseNormaliser.normalise; empty for hand-built NormalisedInvoices."
         ),
@@ -180,7 +175,7 @@ class NormalisedInvoice(BaseModel):
     @classmethod
     def validate_source_connector(cls, v: str) -> str:
         """
-        AC-4: Validate source_connector against known connector IDs.
+        Validate source_connector against known connector IDs.
 
         Accepts the canonical lowercase code (e.g. ``business_central``).
         Raises ``ValueError`` if the code is not in ``KNOWN_CONNECTOR_CODES`` (the
@@ -189,9 +184,9 @@ class NormalisedInvoice(BaseModel):
         normalised = v.strip().lower()
         if not normalised:
             raise ValueError("source_connector is empty.")
-        # #2671 — a process with no connector registry at all (the edge agent runs
-        # this schema with no web framework) has nothing to check the code against; the
-        # platform validates it again on receipt, where the registry is loaded.
+        # A process with no connector registry at all (an edge agent runs this
+        # schema with nothing registered) has nothing to check the code against;
+        # the host validates it again on receipt, where its registry is loaded.
         if KNOWN_CONNECTOR_CODES and normalised not in KNOWN_CONNECTOR_CODES:
             raise ValueError(f"Unknown connector code '{normalised}'. Must be one of: {sorted(KNOWN_CONNECTOR_CODES)}")
         return normalised
@@ -207,7 +202,7 @@ class NormalisedInvoice(BaseModel):
         "json_schema_extra": {
             "title": "NormalisedInvoice",
             "description": (
-                "Intermediate connector output format (PRD §7.5). Raw ERP data in a standardised shape — not yet CIM."
+                "Intermediate connector output format. Raw ERP data in a standardised shape, not yet mapped."
             ),
         },
     }

@@ -1,26 +1,22 @@
 """
-Base ERP adapter — the master abstract class every connector extends.
+Base ERP adapter — the abstract class every connector extends.
 
-Issue #26 — PRD §8
-Supersedes the earlier ``BaseERPClient`` (connectors/base_client.py)
-with a richer contract: authentication, health-checks, invoice
-extraction, metadata discovery, write-back, and normalisation.
+The contract covers authentication, health checks, invoice extraction,
+metadata discovery, write-back and normalisation.
 
 Concrete connectors (e.g. ``OdooAdapter``, ``BCAdapter``) subclass this
 and implement every abstract method.  Optional capabilities (write-back)
 have default no-op implementations that return ``False`` — connectors
 only override them if they declare the capability.
 
-Composition with ``BaseERPAuth`` (Issue #27):
+Composition with ``BaseERPAuth``:
     Adapters *use* an auth handler; they don't inherit from one.
     The adapter's ``authenticate()`` delegates to a ``BaseERPAuth``
     instance whose lifecycle it owns.
 
-#3963 — this module was ``connectors/base/adapter.py``. It is the adapter half
-of the connector contract, so it lives in the connector SDK: it imports the
-SDK and the standard library and nothing else, and what a connector must hand
-to whatever hosts it goes through :mod:`erp_connector_sdk.host`. The old path
-re-exports the same objects for one release.
+This module imports the SDK and the standard library and nothing else. What a
+connector must hand to whatever hosts it goes through
+:mod:`erp_connector_sdk.host`.
 """
 
 from __future__ import annotations
@@ -31,10 +27,19 @@ import logging
 from collections.abc import Iterator
 from datetime import datetime
 
+from erp_connector_sdk._compat import (
+    _UNSET,
+    CONNECTION_ID,
+    OLD_CONNECTION_ID,
+    Any,
+    accepting_both_spellings,
+    declared_connection_keyword,
+    renamed_keyword,
+)
 from erp_connector_sdk.auth import AuthSession
 
 # ── Capability constants ──────────────────────────────────
-# #3961 — defined in :mod:`erp_connector_sdk.capabilities`, each with the reason it
+# Defined in :mod:`erp_connector_sdk.capabilities`, each with the reason it
 # exists. Imported here whole, as they always were beside the class that reads them.
 from erp_connector_sdk.capabilities import (  # noqa: F401 — the adapter's vocabulary
     BOOKS_NO_LOOKUP,
@@ -76,12 +81,11 @@ from erp_connector_sdk.versions import SourceVersion
 
 logger = logging.getLogger(__name__)
 
-
 # ── BaseERPAdapter ABC ───────────────────────────────────
 
 
 class PollSkipped(Exception):  # noqa: N818 — a signal, not an error; "Skipped" is what the caller acts on
-    """An adapter declined this tick without asking the ERP anything (#3191).
+    """An adapter declined this tick without asking the ERP anything.
 
     Raise it from ``fetch_invoices_since`` when the tick is skipped on purpose:
     an adaptive-backoff floor, a lock another poller holds. It is neither of
@@ -92,8 +96,8 @@ class PollSkipped(Exception):  # noqa: N818 — a signal, not an error; "Skipped
 
     Returning ``[]`` instead looks exactly like a successful empty fetch, and
     a host then advances its cursor past every document finalised while the
-    adapter was skipping. That is how one connector lost invoices after an
-    outage (#3191).
+    adapter was skipping. That is how a connector loses invoices after an
+    outage.
     """
 
     def __init__(self, reason: str) -> None:
@@ -112,10 +116,10 @@ class BaseERPAdapter(abc.ABC):
     * ``capabilities``    — tuple of capability constants the connector
       supports (e.g. ``(FETCH, NORMALISE, STATUS_WB)``).
     * ``supported_versions`` — tuple of
-      :class:`~connectors.base.versions.SourceVersion` (#2516). The single
+      :class:`~erp_connector_sdk.versions.SourceVersion`. The single
       declaration of which source-system versions this connector is claimed to
-      work against. It is read by the customer-facing catalogue, by the
-      versioned fixture library (#2517) and by the CI coverage gate (#2518).
+      work against. It is read by a host's catalogue, by the versioned fixture
+      library and by the conformance gate.
 
       An evergreen SaaS with no pinnable release still declares **one** entry
       with ``kind="api_version"``, so the fixture layout stays uniform across
@@ -124,34 +128,42 @@ class BaseERPAdapter(abc.ABC):
     Optional hooks (default implementations provided — override when the
     connector can do better):
 
-    * ``detect_version()`` — the version the source system itself reports
-      (#2511). Returns ``None`` when the connector has no server-side version
-      surface, which is honest and distinguishable from "detected nothing". A
-      mapping template keyed on (system, version, jurisdiction) cannot be
-      selected without it.
+    * ``detect_version()`` — the version the source system itself reports.
+      Returns ``None`` when the connector has no server-side version surface,
+      which is honest and distinguishable from "detected nothing". A mapping
+      template keyed on (system, version, jurisdiction) cannot be selected
+      without it.
     * ``is_supported_version(detected)`` — whether a detected string falls
-      within ``supported_versions``. Warn, never block (#416 VER).
+      within ``supported_versions``. Warn, never block.
+
+    The connection id. ``authenticate`` may declare a ``connection_id`` keyword;
+    a host that knows which stored connection it is authenticating passes the
+    connection's id under it, and a connector that keeps state per connection
+    (a sync cursor, a refreshed token) needs it. Use
+    :func:`authenticate_connection` to pass it only to a connector that takes it.
+    Before 0.4.0 the keyword was spelled ``tenant_connector_id``; until 0.5.0 a
+    connector may still declare that spelling and a caller may still pass it, and
+    either is translated to the other with a ``DeprecationWarning``.
     """
 
     connector_type: str = ""
     capabilities: tuple[str, ...] = ()
     supported_versions: tuple[SourceVersion, ...] = ()
-    #: #2585 (epic #2583 ii) — which declared onboarding cases this ERP can be
-    #: asked for directly, and which it cannot fetch at all. Declared in the
-    #: connector's own ``sample_hunt.py``; read by the stratified sample pull
-    #: through the registry, so no planner code names a connector. ``None`` (the
-    #: default, most of the fleet) hunts every case by over-fetching the window
-    #: and sorting it server-side — slower, never wrong. A connector that sets
-    #: this must also implement :meth:`fetch_sample_hunt` for every case its
-    #: ``filters`` names.
+    #: Which declared onboarding cases this ERP can be asked for directly, and
+    #: which it cannot fetch at all. Declared in the connector's own
+    #: ``sample_hunt.py`` and read by a host's sample pull through the registry,
+    #: so no planner code names a connector. ``None`` (the default) hunts every
+    #: case by over-fetching the window and sorting it — slower, never wrong. A
+    #: connector that sets this must also implement :meth:`fetch_sample_hunt` for
+    #: every case its ``filters`` names.
     sample_hunt: HuntCapabilities | None = None
-    #: #2655 — whether the connector needs stored credentials to do its job.
-    #: ``True`` for every ERP. A passive channel with no remote system (the CSV
-    #: upload: the file IS the data) sets ``False``, so the poller does not read
-    #: its intentionally empty credential blob as "nothing usable to authenticate
-    #: with" and mark it disconnected on the first sweep.
+    #: Whether the connector needs stored credentials to do its job. ``True``
+    #: for every ERP. A passive channel with no remote system (a file upload:
+    #: the file IS the data) sets ``False``, so a poller does not read its
+    #: intentionally empty credentials as "nothing usable to authenticate with"
+    #: and mark it disconnected on the first sweep.
     requires_credentials: bool = True
-    #: #3970 — the record kinds (``erp_connector_sdk.records.RECORD_KINDS``) this
+    #: The record kinds (``erp_connector_sdk.records.RECORD_KINDS``) this
     #: connector reads as whole books, and the kinds it writes. Empty on the base
     #: class and on every connector that only handles sales invoices. Each set is
     #: declared together with its flag (``BOOKS_READ`` / ``BOOKS_WRITE``) and its
@@ -160,38 +172,48 @@ class BaseERPAdapter(abc.ABC):
     books_read_kinds: frozenset[str] = frozenset()
     books_write_kinds: frozenset[str] = frozenset()
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Let a subclass's ``authenticate`` take the connection id under either spelling.
+
+        A connector and its host are released separately, so for one minor
+        version both pairings must work: a connector that declares the old
+        keyword called by a host that passes ``connection_id``, and a connector
+        that declares ``connection_id`` called by a host that passes the old one.
+        A signature that declares neither (or both) is left exactly as written.
+        """
+        super().__init_subclass__(**kwargs)
+        own = cls.__dict__.get("authenticate")
+        if not inspect.isfunction(own) or getattr(own, "_accepts_both_connection_keywords", False):
+            return
+        declared = declared_connection_keyword(own)
+        if declared is not None:
+            cls.authenticate = accepting_both_spellings(own, declared)  # type: ignore[method-assign]
+
     # ── capability introspection ──────────────────────────
 
     def supports(self, capability: str) -> bool:
         """Check whether this connector declares *capability*."""
         return capability in self.capabilities
 
-    # ── detected source version (#2511 — Item 53 / Q45+Q51) ──
+    # ── detected source version ──────────────────────────
 
     def detect_version(self) -> str | None:
         """The source system's OWN reported version, or ``None``.
 
-            "'Auto' in auto-mapping denotes automatic template selection …
-            against **the detected source configuration**."
-
         A mapping template keyed on ``(source system, version, jurisdiction)``
-        cannot be selected without this. Before #2511 only Odoo and ERPNext
-        detected anything, each hand-rolling probe + range-check + persist, so
-        for the other 18 ERP connectors the connection's detected version
-        stayed ``""`` forever and the version dimension of that key collapsed to
-        a single blank bucket.
+        cannot be selected without this: if a connector never detects, the
+        version dimension of that key collapses to a single blank bucket.
 
         **Non-abstract deliberately.** Making it abstract would break every
-        existing adapter at import time — the opposite of a change that can ship
-        on its own. ``None`` means "this connector does not detect yet", which is
-        the honest state for most of the fleet and is distinguishable from
+        existing adapter at import time. ``None`` means "this connector does
+        not detect yet", which is an honest state and is distinguishable from
         "detected nothing".
 
         **Return only what the SERVER reports.** Several connectors pin an API
-        version client-side (QBO's ``minorversion=70``, Oracle's ``latest``,
-        MYOB, Teamleader). Returning a pinned constant from here would be a
-        detection that detects nothing — it would report our own configuration
-        back to us and read, in the database, exactly like a real probe result.
+        version client-side (QBO's ``minorversion=70``, Oracle's ``latest``).
+        Returning a pinned constant from here would be a detection that detects
+        nothing — it would report the connector's own configuration back and
+        read, wherever the host keeps it, exactly like a real probe result.
         A connector with no server-side version surface returns ``None``.
 
         Called best-effort from ``authenticate()``; never let it raise into the
@@ -201,17 +223,16 @@ class BaseERPAdapter(abc.ABC):
 
     @classmethod
     def is_supported_version(cls, detected: str) -> bool:
-        """Is *detected* within what this connector declares (#2516)?
+        """Is *detected* within what this connector declares?
 
         The default compares leading numeric tokens by prefix — see
-        :func:`connectors.base.versions.matches_declared` for why membership is
+        :func:`erp_connector_sdk.versions.matches_declared` for why membership is
         wrong. Connectors whose versioning is genuinely different override this:
-        Odoo has a major *set*, ERPNext a *floor*, and both were already doing
-        it their own way before there was a contract to fit into.
+        Odoo has a major *set*, ERPNext a *floor*.
 
-        Feeds a warning, never a block. #416's warn-don't-block stance is
-        unchanged: an ERP release outside the declared range is information for
-        an operator, not grounds for refusing their invoices.
+        Feeds a warning, never a block: an ERP release outside the declared
+        range is information for an operator, not grounds for refusing their
+        invoices.
         """
         from erp_connector_sdk.versions import matches_declared
 
@@ -229,104 +250,106 @@ class BaseERPAdapter(abc.ABC):
         """
         return ""
 
-    def record_detected_version(self, tenant_connector_id: str | None, detected: str) -> str:
+    def record_detected_version(
+        self,
+        connection_id: str | None = None,
+        detected: str = "",
+        *,
+        tenant_connector_id: Any = _UNSET,
+    ) -> str:
         """Hand *detected* to the host to keep, warning if it is out of range.
 
         Shared so a connector adopting detection writes the probe and nothing
-        else. Both connectors that detected before #2511 hand-rolled this, and
-        they had already diverged — set-membership vs floor, a single token vs a
-        composite string — which is how a contract-less hook drifts.
+        else: hand-rolled copies of this drift (set membership against a floor,
+        a single token against a composite string).
 
-        #3963 — WHERE the version is kept is the host's business, not the
-        connector's. This used to import ``connectors.models`` and update the
-        connection's row itself, which was the base adapter's last import
-        of the platform. It now calls the host's recorder
-        (:func:`erp_connector_sdk.host.version_recorder`). This platform installs
-        one that writes the row; with none installed (the edge agent, another
-        product, a test) the call records nothing and says nothing.
+        WHERE the version is kept is the host's business, not the connector's:
+        this calls the host's recorder (:func:`erp_connector_sdk.host.version_recorder`).
+        With none installed (an edge agent, a test) the call records nothing and
+        says nothing.
 
         Pure best-effort: every failure is swallowed and logged. A version probe
         must never be able to fail an authenticate.
+
+        ``tenant_connector_id=`` is the keyword's spelling before 0.4.0, accepted
+        with a ``DeprecationWarning`` until 0.5.0.
         """
+        connection_id = renamed_keyword(CONNECTION_ID, connection_id, OLD_CONNECTION_ID, tenant_connector_id)
         detected = (detected or "").strip()
         if not detected:
             return ""
 
         if not self.is_supported_version(detected):
             logger.warning(
-                # Wording matters: both connectors that detected before #2511 had
-                # tests asserting "outside the supported set", and preserving that
-                # phrase is what proves the centralised warning is the SAME
-                # warning rather than a lookalike.
+                # The phrase "outside the supported set" is what connectors' own
+                # tests assert, so the shared warning stays the same warning.
                 "%s reports version %s, outside the supported set %s — proceeding, "
-                "but mapping and field assumptions may not hold (#416 VER: warn, never block).%s",
+                "but mapping and field assumptions may not hold (warn, never block).%s",
                 self.connector_type,
                 detected,
                 [v.label for v in self.supported_versions],
                 self.version_warning_detail(detected),
             )
 
-        if tenant_connector_id:
+        if connection_id:
             try:
                 # Read at call time: a host may install its recorder after this module loads.
-                version_recorder()(str(tenant_connector_id), detected)
+                version_recorder()(str(connection_id), detected)
             except Exception:
                 logger.warning(
                     "Could not record detected %s version for tc=%s",
                     self.connector_type,
-                    tenant_connector_id,
+                    connection_id,
                     exc_info=True,
                 )
         return detected
 
-    # ── multi-company context (F-MC-01 / #252) ────────────
+    # ── multi-company context ─────────────────────────────
 
     def resolve_company_context(self, raw_invoice: dict) -> str | None:
         """Return the owning-company key for *raw_invoice* within this instance.
 
-        F-MC-01 (#252, supersedes F-BC-07). A single ERP instance can host a
-        parent plus subsidiaries (Odoo every UAE deployment, BC, SAP B1, D365
-        F&O). Each invoice must carry *its own* company's seller identity — TRN,
-        address, legal registration, number sequence — not a fixed per-connector
-        default; native Odoo PEPPOL otherwise silently emits Company B invoices
-        with Company A's TRN.
+        A single ERP instance can host a parent plus subsidiaries (Odoo, BC,
+        SAP B1, D365 F&O). Each invoice must carry *its own* company's seller
+        identity — tax number, address, legal registration, number sequence —
+        not a fixed per-connector default; otherwise a document issued by
+        company B goes out with company A's tax number.
 
         The returned key is the ERP-native company identifier the invoice belongs
         to (e.g. Odoo ``account.move.company_id``; BC ``companies({id})`` GUID;
-        SAP B1 ``Company``/branch; D365 ``DataAreaId``). The platform matches it
-        against its per-company connection (``erp_company_id``) so the
-        right seller context is applied.
+        SAP B1 ``Company``/branch; D365 ``DataAreaId``). The host matches it
+        against the company each connection is for, so the right seller context
+        is applied.
 
         Default ``None`` = single-company instance (no per-invoice company
         distinction). A connector MUST override this AND declare :data:`MC` in
         its ``capabilities`` to be treated as multi-company; the two travel
         together (the conformance gate enforces it). Returning ``None`` from an
-        ``MC`` connector means "could not determine the company" — the pipeline
-        flags it (Standard Rule #6: un-derivable data is flagged, never guessed),
-        rather than defaulting to the parent's TRN.
+        ``MC`` connector means "could not determine the company", and the host
+        flags it — un-derivable data is flagged, never guessed — rather than
+        defaulting to the parent's tax number.
         """
         return None
 
-    # ── seller branch (#3063) ─────────────────────────────
+    # ── seller branch ─────────────────────────────────────
 
     def resolve_branch_key(self, raw_invoice: dict) -> str | None:
         """Return the ERP's own key for the branch that issued *raw_invoice*.
 
-        #3063 (epic #3060). For a business with several locations under ONE
-        legal entity and ONE TRN — not a separate company (that is
-        :meth:`resolve_company_context`, #252). The key is whatever the ERP
-        uses to say where an invoice was issued from: a location or
-        responsibility-centre code, a business unit, a branch id. The platform
-        matches it EXACTLY against the tenant's registered branch aliases
-        (``core.onboarding.seller_branch``, tier 1); the resolver never knows
-        which ERP sent it.
+        For a business with several locations under ONE legal entity and ONE
+        tax number — not a separate company (that is
+        :meth:`resolve_company_context`). The key is whatever the ERP uses to
+        say where an invoice was issued from: a location or responsibility-centre
+        code, a business unit, a branch id. The host matches it EXACTLY against
+        the branch aliases its user registered; the resolver never knows which
+        ERP sent it.
 
         Default ``None`` — the ERP exposes no branch key, or this connector has
         not been taught it. A connector MUST override this AND declare
-        :data:`BRANCH_KEY` together. ``None`` from a branch tenant's invoice is
-        never a head-office default: the invoice is matched by address where
-        the connector declares :data:`SELLER_ADDR_PER_INVOICE`, and held
-        otherwise (Standard Rule #6).
+        :data:`BRANCH_KEY` together. ``None`` for an invoice of a business with
+        branches is never a head-office default: the invoice is matched by
+        address where the connector declares :data:`SELLER_ADDR_PER_INVOICE`,
+        and held otherwise (un-derivable data is flagged, never guessed).
         """
         return None
 
@@ -339,6 +362,9 @@ class BaseERPAdapter(abc.ABC):
 
         Delegates to a ``BaseERPAuth`` instance internally.
         Returns the ``AuthSession`` so callers can cache / inspect it.
+
+        A connector that keeps state per connection declares a keyword
+        ``connection_id: str | None = None`` as well; see the class docstring.
         """
 
     @abc.abstractmethod
@@ -368,14 +394,13 @@ class BaseERPAdapter(abc.ABC):
     def commit_sync_position(self) -> None:
         """Persist the sync position the last fetch staged.  Default: no-op.
 
-        Issue #3177 — a connector that keeps its own ERP cursor (a rowversion, a
-        change token) must not write it during ``fetch_invoices_since``. It stages
-        the new position in memory there, and writes it only here.
-        ``connectors.tasks.poll_invoices`` calls this once per poll, after every
-        fetched invoice has been through the pipeline without an error. A poll
-        that dies or fails before then re-fetches the same documents on the next
-        run instead of skipping them; a re-fetch of unchanged content is a
-        duplicate skip (``handoff.lifecycle.handle_edit``).
+        A connector that keeps its own ERP cursor (a rowversion, a change token)
+        must not write it during ``fetch_invoices_since``. It stages the new
+        position in memory there, and writes it only here. A host calls this
+        once per poll, after every fetched invoice has been processed without an
+        error. A poll that dies or fails before then re-fetches the same
+        documents on the next run instead of skipping them; a re-fetch of
+        unchanged content is a duplicate the host skips.
 
         Implementations must be idempotent (a second call commits nothing new)
         and must never move a persisted cursor backwards: if a poll outlives its
@@ -394,25 +419,24 @@ class BaseERPAdapter(abc.ABC):
         self,
         entity: str,
     ) -> list[FieldMetadata]:
-        """List custom / extension fields on *entity* (§4 custom-field contract).
+        """List custom / extension fields on *entity*.
 
-        The discovery half of "declaring jurisdiction flags via ERP custom
-        fields" (see CONNECTOR_DEVELOPMENT_STANDARD.md):
+        The discovery half of declaring jurisdiction flags through ERP custom
+        fields:
 
         - Filter by **prefix / metadata**, the same universe the normaliser
           sweeps and the client fetch widens to (Odoo ``x_``/``l10n_`` via
           ``fields_get``; SAP B1 ``U_`` UDFs via ``$metadata``; BC extension
           properties via ``$metadata``) — never a hard-coded jurisdiction field
-          name (§9).
+          name.
         - Each returned ``FieldMetadata.field_name`` MUST equal the raw key the
           normaliser will see, so a discovered field is actually mappable.
         - Returning ``[]`` is allowed-but-degraded (a connector with no
-          introspection yet); the auto-mapper simply won't surface custom fields.
+          introspection yet); an auto-mapper simply won't surface custom fields.
 
         Connectors whose live fetch uses a closed field/column set must also
-        widen that fetch with what this discovers (else custom values are seen
-        but never fetched) — see ``OdooClient._discover_custom_field_names`` for
-        the reference implementation.
+        widen that fetch with what this discovers, or custom values are seen
+        but never fetched.
         """
 
     @abc.abstractmethod
@@ -420,12 +444,12 @@ class BaseERPAdapter(abc.ABC):
         """Fetch a sample of recent invoices for onboarding profiling."""
 
     def fetch_sample_hunt(self, scenario: str, *, limit: int) -> list[dict]:
-        """#2585 — up to *limit* RAW documents of one declared case, asked for directly.
+        """Up to *limit* RAW documents of one declared case, asked for directly.
 
         Only called for a case :attr:`sample_hunt` lists under ``filters``. The
         default raises: a connector that declares a filter it cannot run would
         otherwise report "the ERP has none" when the truth is "we never asked",
-        which is the one miss the stratified pull must not fake. The pull catches
+        which is the one miss a sample pull must not fake. The caller catches
         the error and records the case as not searched.
         """
         raise NotImplementedError(f"{self.connector_type or type(self).__name__} declares no sample hunt")
@@ -467,34 +491,33 @@ class BaseERPAdapter(abc.ABC):
     def normalise(self, raw_data: dict) -> NormalisedInvoice:
         """Convert raw ERP JSON into a ``NormalisedInvoice``."""
 
-    # ── finality (§3 / §0 rule 4) ─────────────────────────
+    # ── finality ──────────────────────────────────────────
 
     def is_dispatchable(self, normalised: NormalisedInvoice) -> bool:
         """True only when the ERP considers this document final AND it is outbound.
 
-        The finality gate that prevents drafts from reaching the PEPPOL network
-        (Connector Development Standard §0 rule 4 / §3). Drafts may be *fetched*
-        for validation/preview, but only a *final, outbound* document is handed
-        off. ``handoff.tasks`` consults this right after normalisation; a falsey
-        result blocks the document with **no error** — it isn't a failure, the
-        document just isn't ready and will pass on a later re-fetch once final.
+        The finality gate that keeps drafts from being sent anywhere. Drafts may
+        be *fetched* for validation or preview, but only a *final, outbound*
+        document is handed on. A host consults this right after normalisation; a
+        falsey result holds the document back with **no error** — it isn't a
+        failure, the document just isn't ready and will pass on a later
+        re-fetch once final.
 
         Open by default (returns ``True``) so existing connectors keep their
         current behaviour; **every connector must override** with its ERP's
         finality signal (e.g. Odoo ``state == 'posted'`` AND an outbound
         ``move_type``). The conformance gate reports connectors that have not
-        yet overridden it (#403 §3).
+        yet overridden it.
         """
         return True
 
     def is_cancelled(self, normalised: NormalisedInvoice) -> bool:
-        """True when the ERP has cancelled/voided this document (§8 / #423).
+        """True when the ERP has cancelled/voided this document.
 
-        The connector's ONLY lifecycle duty is to surface this raw signal; the
-        supersede-vs-credit-note decision lives in the shared
-        ``handoff.lifecycle`` state machine (never per-connector, never country
-        logic — §9). ``handoff.tasks`` consults it at the finality-gate seam so a
-        cancel after dispatch is reconciled, not silently dropped.
+        The connector's ONLY lifecycle duty is to surface this raw signal; what
+        follows (supersede the document, or issue a credit note) is the host's
+        decision, never the connector's. A host consults it where it checks
+        finality, so a cancel after sending is reconciled, not silently dropped.
 
         Default ``False`` — most ERPs without a cancel/void concept opt out; an
         ERP that exposes a cancel state overrides (e.g. Odoo ``state ==
@@ -502,7 +525,7 @@ class BaseERPAdapter(abc.ABC):
         """
         return False
 
-    # ── whole books (#3970) ───────────────────────────────
+    # ── whole books ───────────────────────────────────────
     # Reads stay raw, writes take typed records. See ``erp_connector_sdk.records``.
 
     def reads_records(self, kind: str) -> bool:
@@ -551,33 +574,44 @@ class BaseERPAdapter(abc.ABC):
         )
 
 
-# ── The one way the live paths authenticate an adapter (#466, #3145) ──────
+# ── The one way a host authenticates an adapter for a stored connection ──────
 
 
-def accepts_tenant_connector_id(adapter) -> bool:
-    """True when *adapter*'s ``authenticate`` takes a ``tenant_connector_id`` kwarg.
+def accepts_connection_id(adapter: Any) -> bool:
+    """True when *adapter*'s ``authenticate`` takes the connection id, under either spelling.
 
     Works on an instance or a class. The signature is the whole test, so a new
-    adapter that adds the kwarg is picked up without a list to edit.
+    adapter that adds the keyword is picked up without a list to edit.
     """
-    return "tenant_connector_id" in inspect.signature(adapter.authenticate).parameters
+    parameters = inspect.signature(adapter.authenticate).parameters
+    return CONNECTION_ID in parameters or OLD_CONNECTION_ID in parameters
 
 
-def authenticate_with_tc(adapter, credentials: dict, tenant_connector):
-    """Authenticate *adapter*, passing ``tenant_connector_id`` when it accepts one.
+def authenticate_connection(adapter: Any, credentials: dict, connection: Any) -> Any:
+    """Authenticate *adapter* for *connection*, passing its id when the adapter takes one.
 
-    Twenty-one adapters depend on the id for per-tenant state: the sync cursor,
-    token refresh and its persistence, and the tenant's seller config. Without it
-    each one quietly falls back to a stateless mode (Exact Online reloaded from
-    rowversion 1 on every poll and could not refresh its token). The legacy
-    signature ``authenticate(self, credentials)`` (webhook, sftp, agent_proxy)
-    would ``TypeError`` on the kwarg, so it is passed only when accepted.
-
-    Issue #3145 — the scheduled poll (``BaseInvoicePoller``) and live dispatch
-    (``handoff.tasks._process_invoice_inner``) call this; before, only the
-    write-back paths did (#466). ``handoff.tasks._authenticate_with_tc`` is the
-    same function under its original name.
+    *connection* is anything with a ``pk`` (see
+    :class:`erp_connector_sdk.connection.StoredConnection`). Adapters that keep
+    state per connection (a sync cursor, a refreshed token and its persistence,
+    seller settings) need the id; without it each falls back to a stateless mode,
+    and a cursor-based connector reloads from the beginning on every poll. An
+    adapter whose ``authenticate(self, credentials)`` takes no id would raise
+    ``TypeError`` on the keyword, so it is passed only when accepted, and under
+    the spelling the adapter declares: no deprecation warning comes from here.
     """
-    if accepts_tenant_connector_id(adapter):
-        return adapter.authenticate(credentials, tenant_connector_id=str(tenant_connector.pk))
+    try:
+        parameters = inspect.signature(adapter.authenticate).parameters
+    except (TypeError, ValueError):
+        parameters = {}  # type: ignore[assignment]
+    connection_id = str(connection.pk)
+    if CONNECTION_ID in parameters:
+        return adapter.authenticate(credentials, connection_id=connection_id)
+    if OLD_CONNECTION_ID in parameters:
+        return adapter.authenticate(credentials, **{OLD_CONNECTION_ID: connection_id})
     return adapter.authenticate(credentials)
+
+
+#: The names these two functions had before 0.4.0, kept until 0.5.0 so a host
+#: written against the earlier names runs unchanged. They are the same objects.
+accepts_tenant_connector_id = accepts_connection_id
+authenticate_with_tc = authenticate_connection

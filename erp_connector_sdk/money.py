@@ -1,9 +1,9 @@
-"""Money in a normaliser: carried at the ERP's own precision, never at a fixed 2 dp (#3477).
+"""Money in a normaliser: carried at the ERP's own precision, never at a fixed 2 dp.
 
-A connector used to round every amount to two places before mapping, so a 3-minor-unit
-document (OMR, BHD, KWD: the Baisa / fils) lost its third decimal before the CIM or T2
-ever saw it. Precision is applied once, centrally, by ``decimal_format(currency=...)``
-(#2902), which knows the document currency. So a normaliser does two things only:
+A connector that rounds every amount to two places before mapping loses the third
+decimal of a 3-minor-unit document (OMR, BHD, KWD: the baisa / fils) before anything
+downstream sees it. Precision is applied once, by whatever consumes the normalised
+invoice and knows the document currency. So a normaliser does two things only:
 
 * An amount the ERP **gave** is emitted unrounded: :func:`money_value` (a float, for
   the normalisers whose contract is a float) or :func:`money_text` (a string). Neither
@@ -21,10 +21,7 @@ every accumulator here is a ``Decimal`` built through :func:`to_decimal`, never 
 a float sum of 0.1 and 0.2 is 0.30000000000000004, which the old 2-dp rounding hid.
 
 Nothing here names a country. The minor-unit table is a currency fact, not a
-jurisdiction one (Standard §9).
-
-#3964 — moved here from ``connectors/normalisation/money.py``, which re-exports the
-same functions.
+jurisdiction one.
 """
 
 from __future__ import annotations
@@ -107,13 +104,13 @@ def computed_amount(value: Any, currency: str | None, *, rounding: str = ROUND_H
     return d.quantize(Decimal(10) ** -currency_minor_units(code), rounding=rounding)
 
 
-#: A quantity is not money, so #3477 does not change how one is carried. Three
-#: normalisers (Xero, FreshBooks, Wave) have always emitted the line quantity at
-#: two places through their money helper; :func:`quantity_value` keeps exactly
-#: that, half-even as ``Decimal.quantize`` was, so UAE output stays byte-identical
-#: (``jurisdictions/tests/test_parity_ae.py``, ``xero/32_fractional_quantities``:
-#: 0.333 units stays 0.33). Whether a quantity should keep its own precision is a
-#: separate question, and changing it would change AE documents.
+#: A quantity is not money, so keeping amounts at the ERP's precision does not
+#: change how one is carried. Three normalisers (Xero, FreshBooks, Wave) have
+#: always emitted the line quantity at two places through their money helper;
+#: :func:`quantity_value` keeps exactly that, half-even as ``Decimal.quantize``
+#: was, so their output stays byte-identical (0.333 units stays 0.33). Whether a
+#: quantity should keep its own precision is a separate question, and changing
+#: it would change documents already sent.
 _QUANTITY_STEP = Decimal("0.01")
 
 

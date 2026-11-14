@@ -1,7 +1,6 @@
 """
 Base ERP authentication handler.
 
-Issue #27 — PRD §8, F-CF-05
 Provides ``AuthSession`` (the token envelope every connector returns)
 and ``BaseERPAuth`` (the abstract contract concrete connectors implement).
 
@@ -63,7 +62,7 @@ class AuthSession:
     token_type : str
         Scheme qualifier — ``"Bearer"``, ``"api_key"``, etc.
     extra : dict
-        Connector-specific data (Azure tenant, Odoo UID, …).
+        Connector-specific data (an Azure directory id, Odoo UID, …).
     """
 
     access_token: str

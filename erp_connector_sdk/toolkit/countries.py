@@ -1,4 +1,4 @@
-"""Reading a country out of what an ERP holds (#3976).
+"""Reading a country out of what an ERP holds.
 
 An ERP stores a country as whatever its user typed or picked: a full name, a
 local name, a two- or three-letter code, sometimes the numeric one. A connector

@@ -1,15 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://peppolbridge.dev/schemas/connector-fixture-manifest.json",
-  "title": "Connector fixture manifest (#2517)",
-  "description": "Index + provenance for one connector's versioned fixture library. JSON rather than YAML: PyYAML is not a declared dependency and connectors/base/ is on the production import path, whereas jsonschema>=4.0 already is and all 218 eval fixtures are JSON.",
+  "$id": "urn:erp-connector-sdk:connector-fixture-manifest",
+  "title": "Connector fixture manifest",
+  "description": "Index + provenance for one connector's versioned fixture library. JSON rather than YAML: PyYAML is not a dependency of the SDK, whereas jsonschema is.",
   "type": "object",
   "additionalProperties": false,
   "required": ["connector", "fixtures"],
   "properties": {
     "connector": {
       "type": "string",
-      "description": "Registry connector code — 'quickbooks_desktop', not the sub-app directory 'qbd'. Same vocabulary as connectors/base/conformance.py.",
+      "description": "Registry connector code — 'quickbooks_desktop', not the package directory 'qbd'. Same vocabulary as the conformance gate.",
       "pattern": "^[a-z0-9_]+$"
     },
     "notes": {
@@ -30,7 +30,7 @@
           },
           "source_version": {
             "type": "string",
-            "description": "A SourceVersion.id the connector declares (#2516). Cross-checked against the adapter by load_manifest, which the schema cannot do.",
+            "description": "A SourceVersion.id the connector declares. Cross-checked against the adapter by load_manifest, which the schema cannot do.",
             "pattern": "^[a-z0-9_]+$"
           },
           "flow": {
@@ -40,12 +40,12 @@
           },
           "provenance": {
             "type": "string",
-            "description": "Where this file came from. REQUIRED with no default — a default would let the honest-but-wrong case ('recorded' on hand-authored XML) recur silently, which is the state connectors/yuki/tests/test_soap.py was already in.",
+            "description": "Where this file came from. REQUIRED with no default — a default would let the honest-but-wrong case ('recorded' on hand-authored XML) recur silently.",
             "enum": ["recorded", "hand_authored", "derived"]
           },
           "captured_from": {
             "type": "string",
-            "description": "REQUIRED when provenance is 'recorded' (enforced in load_manifest for a readable message): the instance, sandbox or tenant it was captured from."
+            "description": "REQUIRED when provenance is 'recorded' (enforced in load_manifest for a readable message): the instance, sandbox or account it was captured from."
           },
           "captured_at": {
             "type": "string",
@@ -57,7 +57,7 @@
           },
           "scenario_id": {
             "type": "string",
-            "description": "Optional cross-reference to the eval corpus scenario this wire pair corresponds to. The 'both, cross-referenced' half of #2517's decision: wire pairs live here, scenario fixtures stay in eval/, and this names the link rather than merging the trees."
+            "description": "Optional cross-reference to a scenario in a separate evaluation corpus that this wire pair corresponds to. Wire pairs live here and scenario fixtures stay in their own corpus; this names the link rather than merging the trees."
           },
           "notes": {
             "type": "string",

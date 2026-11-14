@@ -1,8 +1,8 @@
-"""#3975 — the stored connection a host hands a connector is a shape the SDK defines.
+"""The stored connection a host hands a connector is a shape the SDK defines.
 
-Connector modules annotated the connection object they are handed with the
-platform's own model. They annotate with ``StoredConnection`` now, so a host that
-is not that platform can hand over any object with the same few members.
+A connector annotates the connection object it is handed with
+``StoredConnection``, never with a host's own model, so any host can hand over
+any object with the same few members.
 """
 
 from __future__ import annotations

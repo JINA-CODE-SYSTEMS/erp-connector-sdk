@@ -1,4 +1,4 @@
-"""Reusable GraphQL transport (#1680; in the SDK's toolkit since #3967).
+"""Reusable GraphQL transport.
 
 :mod:`erp_connector_sdk.toolkit.http` is REST/TLS-only. This module gives every
 GraphQL connector a shared, thin ``POST {query, variables}`` transport instead
@@ -18,7 +18,7 @@ Transport-level (HTTP 429/5xx) failures retry with exponential backoff. Page
 size is capped client-side (``max_page_size``, default 150) and rate limiting
 is defensive-by-design via the shared
 :class:`erp_connector_sdk.toolkit.rate_limiter.RateLimiter`: the first ERP built
-on this client publishes no limits (#1680), so every connector built on it
+on this client publishes no limits, so every connector built on it
 throttles itself conservatively rather than discovering the ceiling via a
 flurry of 429s.
 """
@@ -32,13 +32,14 @@ from typing import Any
 
 import requests
 
+from erp_connector_sdk._compat import _UNSET, renamed_keyword
 from erp_connector_sdk.toolkit.http import secure_session
 from erp_connector_sdk.toolkit.rate_limiter import RateLimiter
 
 logger = logging.getLogger(__name__)
 
 #: Conservative default page-size cap for any GraphQL connector built on this
-#: client (#1680 — the first ERP's own ceiling is unpublished; a connector may pass a
+#: client (the first ERP's own ceiling is unpublished; a connector may pass a
 #: tighter cap via ``max_page_size``, never a looser one without evidence).
 DEFAULT_MAX_PAGE_SIZE = 150
 
@@ -95,7 +96,7 @@ class GraphQLClient:
     """Thin ``POST {query, variables}`` client over :func:`secure_session`.
 
     Construct one per ERP endpoint + credential scope. Every GraphQL-only
-    connector (#1680) builds a thin ERP-specific
+    connector builds a thin ERP-specific
     wrapper on top of this rather than reimplementing POST + error parsing +
     backoff + rate limiting per connector.
     """
@@ -110,8 +111,12 @@ class GraphQLClient:
         timeout: float = _HTTP_TIMEOUT_SECONDS,
         max_retries: int = _MAX_RETRIES,
         connector_type: str = "graphql",
-        tenant_connector_id: str = "default",
+        connection_id: str = "default",
+        tenant_connector_id: Any = _UNSET,
     ) -> None:
+        """``tenant_connector_id=`` is ``connection_id``'s spelling before 0.4.0,
+        accepted with a ``DeprecationWarning`` until 0.5.0."""
+        connection_id = renamed_keyword("connection_id", connection_id, "tenant_connector_id", tenant_connector_id)
         if not endpoint:
             raise ValueError("GraphQLClient requires a non-empty endpoint.")
         self._endpoint = endpoint
@@ -120,10 +125,10 @@ class GraphQLClient:
         self._timeout = timeout
         self._max_retries = max(1, max_retries)
         self._session = secure_session()
-        # Defensive client-side throttle (#1680 — the first ERP here publishes no RPM/quota).
+        # Defensive client-side throttle (the first ERP here publishes no RPM/quota).
         # A caller with a documented limit can pass its own `rate_limiter`;
         # otherwise this falls back to RateLimiter's FALLBACK_RATE_LIMIT.
-        self._rate_limiter = rate_limiter or RateLimiter(connector_type, tenant_connector_id, rpm=None)
+        self._rate_limiter = rate_limiter or RateLimiter(connector_type, connection_id, rpm=None)
 
     @property
     def endpoint(self) -> str:
