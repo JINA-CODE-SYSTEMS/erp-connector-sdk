@@ -144,7 +144,9 @@ def test_no_actions_workflows():
     assert not [f for f in _tracked_or_new() if f.startswith(".github/workflows/")]
     hook = REPO_ROOT / "hooks" / "pre-push"
     assert hook.is_file() and os.access(hook, os.X_OK), "the pre-push hook is the gate and must be executable"
-    assert not (REPO_ROOT / "LICENSE").exists() and not (REPO_ROOT / "LICENCE").exists(), "the licence is the owner's"
+    licence = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert licence.startswith("MIT License") and "Jina Code Systems" in licence, "the SDK is MIT, the owner's decision"
+    assert tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["license"] == "MIT"
 
 
 def _copy_of_the_tree(target: Path) -> Path:

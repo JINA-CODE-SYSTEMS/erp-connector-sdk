@@ -7,6 +7,7 @@ name = "erp-connector-sdk"
 version = "0.5.1"
 description = "The contract an ERP connector is built on: the normalised invoice, the adapter and normaliser bases, the manifest, the conformance gate and a toolkit for reaching an ERP."
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.10,<3",
@@ -39,7 +40,7 @@ dev = [
 packages = ["erp_connector_sdk"]
 
 [tool.hatch.build.targets.sdist]
-include = ["erp_connector_sdk", "tests", "README.md", "CHANGELOG.md", "pyproject.toml"]
+include = ["erp_connector_sdk", "tests", "README.md", "CHANGELOG.md", "LICENSE", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -5,6 +5,7 @@ number promises is in the README, under *What a version number promises*.
 
 ## 0.5.1
 
+- The package is open source under the MIT licence (`LICENSE`).
 - `RemoteAdapter.supports()` sends nothing to the far side again, as the agent proxy
   did before 0.5.0: it answers from what the far side declared once that has been asked
   (`describe()`, or a whole-books question), and from the 1.0 set and the host's record

@@ -448,6 +448,10 @@ released against 0.4 still declare the old keyword. They go in 0.6.0.
 The wire field `tenant_connector_id` in a command's payload is not one of these:
 it is part of the wire protocol, and a protocol word is never renamed.
 
+## Licence
+
+MIT. See `LICENSE`.
+
 ## Develop
 
 ```
