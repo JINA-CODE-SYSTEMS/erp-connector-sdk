@@ -16,7 +16,10 @@ for. This package is everything it may depend on:
 * :mod:`erp_connector_sdk.bills` - booking a received purchase document: ``BaseBillWriter`` and the
   resolved ``PurchaseVoucher`` it is handed;
 * :mod:`erp_connector_sdk.webhooks` - what a connector supplies to receive its ERP's webhooks;
-* :mod:`erp_connector_sdk.agent_protocol` - the wire between an edge agent and its gateway;
+* :mod:`erp_connector_sdk.agent_protocol` - the wire to a connector that runs somewhere else, and
+  :mod:`erp_connector_sdk.wire` - the shapes each of its commands carries;
+* :mod:`erp_connector_sdk.remote` - ``RemoteAdapter`` and ``HttpsCommander``: a host reaches such a
+  connector with this package alone; :mod:`erp_connector_sdk.serve` - the far side's answering;
 * :mod:`erp_connector_sdk.adapter` - ``BaseERPAdapter``, the class every connector extends;
 * :mod:`erp_connector_sdk.normaliser` - ``BaseNormaliser``, the class every normaliser extends;
 * :mod:`erp_connector_sdk.review_flags` - how a connector says a person must look at something;

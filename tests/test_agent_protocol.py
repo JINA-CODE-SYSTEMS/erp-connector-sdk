@@ -18,8 +18,9 @@ from erp_connector_sdk.agent_protocol import (
 
 def test_the_wire_protocol_is_one_definition():
     # What is on the wire, and in agents already installed: none of it may change by accident.
-    assert (PROTOCOL_VERSION, PROTOCOL_MAJOR, PROTOCOL_HEADER) == ("1.0", 1, "X-Agent-Protocol")
-    assert [c.value for c in CommandType] == [
+    # 1.1 added commands and statuses; it renamed and removed nothing, so the major is still 1.
+    assert (PROTOCOL_VERSION, PROTOCOL_MAJOR, PROTOCOL_HEADER) == ("1.1", 1, "X-Agent-Protocol")
+    assert [c.value for c in CommandType][:8] == [
         "health_check",
         "fetch_invoice",
         "fetch_invoices_since",
@@ -29,7 +30,26 @@ def test_the_wire_protocol_is_one_definition():
         "discover_entities",
         "sample_invoices",
     ]
-    assert [s.value for s in CommandStatus] == ["pending", "dispatched", "succeeded", "failed", "expired"]
+    assert [c.value for c in CommandType][8:] == [
+        "discover_extension_fields",
+        "detect_version",
+        "read_records",
+        "write_record",
+        "commit_sync_position",
+        "invoice_state",
+        "bill_writer",
+        "describe_connector",
+    ]
+    assert [c for added in agent_protocol.ADDED_IN.values() for c in added] == list(CommandType)
+    assert [s.value for s in CommandStatus] == [
+        "pending",
+        "dispatched",
+        "succeeded",
+        "failed",
+        "expired",
+        "skipped",
+        "unsupported",
+    ]
     # A command type travels as its value, whichever way it is turned into text.
     assert str(CommandType.FETCH_INVOICE) == f"{CommandType.FETCH_INVOICE}" == "fetch_invoice"
     assert CommandType("write_status") is CommandType.WRITE_STATUS

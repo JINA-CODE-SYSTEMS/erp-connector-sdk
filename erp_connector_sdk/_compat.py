@@ -32,7 +32,7 @@ __all__ = [
 ]
 
 #: The version in which the old spellings stop being accepted.
-REMOVED_IN = "0.5.0"
+REMOVED_IN = "0.6.0"
 
 #: The keyword ``authenticate`` takes the host's id for the connection under.
 CONNECTION_ID = "connection_id"

@@ -310,16 +310,107 @@ connectors it can write received bills into, which checks each connector has
 graduated, and where its own evidence files are. Left out, each reads as the
 cautious answer.
 
+## Hosting connectors: from install to a polled invoice
+
+A host is whatever runs connectors: a web application, a worker, a script. It
+needs three things from this package: a registry of the connectors it has, a
+way to authenticate one for a connection it stores, and the adapter's calls.
+This walkthrough polls the Plainbooks connector above. The tests of this
+repository run it, with Plainbooks' API answered from the fixtures.
+
+<!-- run: host -->
+```python
+from datetime import UTC, datetime
+from importlib.metadata import entry_points
+from types import SimpleNamespace
+
+from erp_connector_sdk.adapter import PollSkipped, authenticate_connection
+from erp_connector_sdk.manifest import ConnectorManifest
+from erp_connector_sdk.registry import ConnectorRegistry
+
+# 1. Discover: every installed connector package declares its manifest as an entry point.
+registry = ConnectorRegistry()
+for entry in entry_points(group="erp_connectors"):
+    registry.register(entry.load())
+# A connector that is not installed as a package is registered by hand.
+registry.register(ConnectorManifest(code="plainbooks", adapter="plainbooks.adapter.PlainbooksAdapter"))
+
+# 2. Authenticate for one stored connection. Anything with a ``pk`` will do; the
+#    adapter is given the id only if its ``authenticate`` takes one.
+connection = SimpleNamespace(pk="connection-1")
+adapter = registry.get_adapter("plainbooks")()
+authenticate_connection(adapter, {"api_token": "token-from-your-secret-store"}, connection)
+
+# 3. Poll. A skipped tick is not an empty fetch: keep the cursor where it is.
+try:
+    invoices = adapter.fetch_invoices_since(datetime(2026, 6, 1, tzinfo=UTC))
+except PollSkipped as skipped:
+    invoices = None
+    print("skipped:", skipped.reason)
+
+if invoices is not None:
+    # 4. Filter. Only a final, outbound document is handed on; a cancelled one is reconciled.
+    for invoice in invoices:
+        if adapter.is_cancelled(invoice):
+            print("cancelled", invoice.erp_document_id)
+        elif adapter.is_dispatchable(invoice):
+            print("hand on", invoice.header["number"])
+        else:
+            print("not final yet", invoice.erp_document_id)
+    # 5. Only once every invoice was processed: the connector may move its own cursor.
+    adapter.commit_sync_position()
+```
+
+## A connector that runs somewhere else
+
+A connector does not have to run in the host's process. It can run on an edge
+agent inside a customer's own network, or on a hosted service, and the host
+reaches it over HTTPS with this package alone: no connector code is installed
+next to the host. `erp_connector_sdk.remote` holds the pieces:
+
+```python
+from types import SimpleNamespace
+
+from erp_connector_sdk.adapter import authenticate_connection
+from erp_connector_sdk.registry import ConnectorRegistry
+from erp_connector_sdk.remote import HttpsCommander, advertised_connectors, register_remote_connectors
+
+# Where the connectors run: a gateway, or an agent in local mode inside the customer's network.
+commander = HttpsCommander(
+    "https://agent-1.customer.internal:8443", token="token-the-admin-minted", verify="/etc/ssl/customer-ca.pem"
+)
+
+registry = ConnectorRegistry()
+register_remote_connectors(registry, advertised_connectors(commander=commander), commander=commander)
+
+adapter = registry.get_adapter("zoho_books")()  # a RemoteAdapter, made for that code
+authenticate_connection(adapter, {}, SimpleNamespace(pk="connection-1"))
+adapter.health_check()
+```
+
+From there the adapter is used exactly as an in-process one: the host's code
+does not change between the two, and only the base URL changes between a
+gateway and a local agent. Each call is a command of the wire protocol
+(`erp_connector_sdk.agent_protocol`, version 1.1), with the shapes in
+`erp_connector_sdk.wire`; whole books are read in pages and written one record at
+a time, a skipped poll is raised again as `PollSkipped`, and a bill writer is
+`adapter.bill_writer()`. ERP credentials never cross the wire: the far side keeps
+its own. A far side is built on `erp_connector_sdk.serve.CommandAnswerer`, which
+answers each command by calling a real adapter.
+
+A host may instead install a commander once for every remote adapter, through
+the port `erp_connector_sdk.host.install_agent_commander`.
+
 ## Install
 
 Installs are from git tags; there is no package registry.
 
 ```
-pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.4.1"
+pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.5.0"
 ```
 
 An application pins a tag exactly. A library that depends on the SDK declares
-a version range, e.g. `erp-connector-sdk>=0.4,<0.5`.
+a version range, e.g. `erp-connector-sdk>=0.5,<0.6`.
 
 Optional extras: `cassettes` (recorded HTTP fixtures, through vcrpy) and
 `countries` (reading a country out of free text, through pycountry).
@@ -340,6 +431,22 @@ Before 1.0:
   without deprecation warnings on 0.N also runs on 0.N+1.
 
 From 1.0 the usual rule applies: only a major release breaks anything.
+
+### Names on their way out
+
+| Name | Use instead | Kept until |
+| --- | --- | --- |
+| the keyword `tenant_connector_id` (in `authenticate`, `record_detected_version`, `RateLimiter`, `GraphQLClient`) | `connection_id` | 0.6.0 |
+| `authenticate_with_tc` | `authenticate_connection` | 0.6.0 |
+| `accepts_tenant_connector_id` | `accepts_connection_id` | 0.6.0 |
+| `RateLimiter.tenant_connector_id` | `RateLimiter.connection_id` | 0.6.0 |
+
+Each warns with a `DeprecationWarning` when used. 0.4.0 announced them for
+removal in 0.5.0; 0.5.0 keeps them one minor release longer, because connectors
+released against 0.4 still declare the old keyword. They go in 0.6.0.
+
+The wire field `tenant_connector_id` in a command's payload is not one of these:
+it is part of the wire protocol, and a protocol word is never renamed.
 
 ## Develop
 

@@ -3,6 +3,50 @@
 Every release is a tag, `v<version>`, and a tag is never moved. What a version
 number promises is in the README, under *What a version number promises*.
 
+## 0.5.0
+
+### Added
+
+- `erp_connector_sdk.remote`: a host reaches a connector that runs somewhere else (an
+  edge agent in the customer's network, a hosted service) with this package alone.
+  `RemoteAdapter` is a `BaseERPAdapter` that sends each call as a command;
+  `HttpsCommander` posts commands to a base URL with the protocol header and a bearer
+  credential; `register_remote_connectors` and `advertised_connectors` register a
+  remote manifest per connector code the far side runs, so `registry.get_adapter(code)`
+  answers a remote adapter. A remote adapter addresses an agent (`agent_id`) or a
+  connection with no agent (`connection`).
+- Wire protocol 1.1 (`agent_protocol`): the commands `discover_extension_fields`,
+  `detect_version`, `read_records` (paged), `write_record`, `commit_sync_position`,
+  `invoice_state`, `bill_writer` and `describe_connector`; the statuses `skipped` (a
+  `PollSkipped` crosses as itself) and `unsupported`; error codes; `CONNECTION_FIELD`
+  and `CONNECTOR_FIELD`. The module docstring maps every data method of
+  `BaseERPAdapter` to its command or says why it needs none. Nothing of 1.0 is
+  renamed: `PROTOCOL_MAJOR` stays 1, and a 1.0 agent's `unknown_command` answer is
+  understood as "not supported there".
+- `erp_connector_sdk.wire`: the request and answer shape of each command. Amounts
+  travel as exact text and come back as the same `Decimal`.
+- `erp_connector_sdk.serve.CommandAnswerer`: the far side's half, answering each
+  command by calling a real adapter, holding paged reads for a limited time and
+  never committing a sync position on its own.
+- The README walks a host from install to a polled invoice (and the tests run it),
+  and shows a host reaching a remote connector.
+
+### Changed
+
+- `ConnectorRegistry.get_adapter` and `is_registered` answer for an alias a
+  manifest declares, as `get_manifest` already did.
+- Four ports are documented as optional and platform-specific:
+  `install_self_delivery_judge`, `install_agent_advertiser`,
+  `install_declaration_reader`, `install_tax_rate_source`. Nothing is removed.
+
+### Deprecated, removed in 0.6.0
+
+- The names 0.4.0 deprecated (`tenant_connector_id` as a keyword,
+  `authenticate_with_tc`, `accepts_tenant_connector_id`,
+  `RateLimiter.tenant_connector_id`) are kept one minor release longer than 0.4.0
+  said, because connectors released against 0.4 still declare the old keyword. They
+  go in 0.6.0.
+
 ## 0.4.1
 
 - `authenticate_connection` (and its old name `authenticate_with_tc`) reads the connection's id only

@@ -302,19 +302,20 @@ class ConnectorRegistry:
         """
         Return the adapter **class** for *connector_type*.
 
-        Resolves lazy dotted-path strings on first access.
+        Resolves lazy dotted-path strings on first access. An alias a manifest
+        declares answers that manifest's adapter (from 0.5.0; before, only the
+        code did).
 
         Raises
         ------
         KeyError
             If no adapter is registered for *connector_type*.
         """
-        self._before_read()
-        manifest = self._manifests.get(connector_type)
+        manifest = self.get_manifest(connector_type)  # a code, or an alias a manifest declares
         if manifest is None or manifest.adapter is None:
             available = ", ".join(self.registered_types) or "(none)"
             raise KeyError(f"No adapter registered for '{connector_type}'. Available: {available}")
-        return self.resolve(connector_type, "adapter")
+        return self.resolve(manifest.code, "adapter")
 
     @property
     def registered_types(self) -> list[str]:
@@ -323,8 +324,7 @@ class ConnectorRegistry:
         return sorted(code for code, m in self._manifests.items() if m.adapter is not None)
 
     def is_registered(self, connector_type: str) -> bool:
-        self._before_read()
-        manifest = self._manifests.get(connector_type)
+        manifest = self.get_manifest(connector_type)
         return manifest is not None and manifest.adapter is not None
 
     # ── internals ─────────────────────────────────────────

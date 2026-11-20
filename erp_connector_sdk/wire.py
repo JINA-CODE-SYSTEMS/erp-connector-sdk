@@ -1,0 +1,338 @@
+"""The shapes each command of :mod:`erp_connector_sdk.agent_protocol` carries.
+
+One model per request and per answer, so both halves of the wire build and read
+the same thing. Every model turns into plain JSON with :func:`dump` and back with
+``Model.model_validate``; nothing here opens a connection.
+
+Amounts keep the ERP's precision. A ``Decimal`` travels as its exact text
+(``"12.345"``) and is read back as the same ``Decimal``, never through a float
+(:mod:`erp_connector_sdk.money`). A test holds every envelope to a round trip.
+
+A request may carry the routing keys a caller adds (the connector and the
+connection, ``agent_protocol.CONNECTOR_FIELD`` and ``CONNECTION_FIELD``) beside its own fields, so requests ignore fields they
+do not know. Answers are strict about nothing either: an older far side may
+answer fewer fields, a newer one more.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from erp_connector_sdk.agent_protocol import PROTOCOL_VERSION, CommandStatus
+from erp_connector_sdk.bills import ExistingVendor, PurchaseVoucher
+from erp_connector_sdk.invoice import NormalisedInvoice
+from erp_connector_sdk.records import (
+    Address,
+    CustomerRecord,
+    ItemRecord,
+    LedgerRecord,
+    RawRecord,
+    SupplierRecord,
+    TaxCodeRecord,
+    VoucherRecord,
+    WriteKey,
+    WriteResult,
+)
+from erp_connector_sdk.types import FieldMetadata
+
+#: How many records one ``read_records`` page carries when the caller does not say.
+DEFAULT_PAGE_SIZE = 200
+#: The most one page may carry. A far side clamps a larger ask to this.
+MAX_PAGE_SIZE = 1000
+
+
+def dump(model: BaseModel) -> dict[str, Any]:
+    """*model* as plain JSON values: ``Decimal`` as exact text, dates as ISO 8601."""
+    return model.model_dump(mode="json")
+
+
+class _Envelope(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+
+# ── the HTTP body around a command and its answer ─────────
+
+
+class CommandRequest(_Envelope):
+    """One command, as a remote caller posts it."""
+
+    command_type: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    #: Which agent the command is for, when the far side is a gateway that fronts several. Empty for a
+    #: far side that is one agent (local mode) or a hosted connection.
+    agent_id: str = ""
+
+
+class ErrorBody(_Envelope):
+    code: str
+    message: str = ""
+
+
+class CommandResult(_Envelope):
+    """How a far side answers one command."""
+
+    status: CommandStatus
+    result: dict[str, Any] = Field(default_factory=dict)
+    error: ErrorBody | None = None
+    #: The protocol version the far side speaks.
+    protocol: str = PROTOCOL_VERSION
+
+    @classmethod
+    def succeeded(cls, result: dict[str, Any]) -> CommandResult:
+        return cls(status=CommandStatus.SUCCEEDED, result=result)
+
+    @classmethod
+    def failed(cls, code: str, message: str = "") -> CommandResult:
+        return cls(status=CommandStatus.FAILED, error=ErrorBody(code=code, message=message))
+
+    @classmethod
+    def skipped(cls, reason: str) -> CommandResult:
+        from erp_connector_sdk.agent_protocol import ERROR_POLL_SKIPPED
+
+        return cls(status=CommandStatus.SKIPPED, error=ErrorBody(code=ERROR_POLL_SKIPPED, message=reason))
+
+    @classmethod
+    def unsupported(cls, command: str) -> CommandResult:
+        from erp_connector_sdk.agent_protocol import ERROR_UNSUPPORTED_COMMAND
+
+        return cls(
+            status=CommandStatus.UNSUPPORTED,
+            error=ErrorBody(
+                code=ERROR_UNSUPPORTED_COMMAND,
+                message=f"{command!r} is not a command this far side knows (protocol {PROTOCOL_VERSION})",
+            ),
+        )
+
+
+# ── describe_connector ────────────────────────────────────
+
+
+class VersionDescription(_Envelope):
+    id: str
+    label: str
+    kind: str = "erp_release"
+    status: str = "supported"
+    is_floor: bool = False
+    wire_schema: str | None = None
+
+
+class BillWriterDescription(_Envelope):
+    """The class-level facts of a connector's bill writer (:class:`~erp_connector_sdk.bills.BaseBillWriter`)."""
+
+    connector_type: str = ""
+    tax_code_table: str = ""
+    is_async: bool = False
+    supports_inbound_credit_note: bool = False
+    writes_po_placeholder: bool = False
+    supports_source_attachment: bool = False
+    reads_bill_state: bool = False
+
+
+class ConnectorDescription(_Envelope):
+    """What one connector on the far side declares."""
+
+    code: str
+    name: str = ""
+    capabilities: list[str] = Field(default_factory=list)
+    books_read_kinds: list[str] = Field(default_factory=list)
+    books_write_kinds: list[str] = Field(default_factory=list)
+    supported_versions: list[VersionDescription] = Field(default_factory=list)
+    requires_credentials: bool = True
+    bill_writer: BillWriterDescription | None = None
+
+
+class DescribeRequest(_Envelope):
+    """Empty ``remote_connector_type``: describe every connector the far side runs."""
+
+    remote_connector_type: str = ""
+
+
+class DescribeResponse(_Envelope):
+    connectors: list[ConnectorDescription] = Field(default_factory=list)
+    protocol: str = PROTOCOL_VERSION
+
+
+# ── discover_extension_fields, detect_version, commit_sync_position ──
+
+
+class ExtensionFieldsRequest(_Envelope):
+    entity: str
+
+
+class ExtensionFieldsResponse(_Envelope):
+    extension_fields: list[FieldMetadata] = Field(default_factory=list)
+
+
+class DetectVersionResponse(_Envelope):
+    """``version`` is ``None`` when the connector detects nothing: an answer, not an error."""
+
+    version: str | None = None
+
+
+class CommitSyncPositionResponse(_Envelope):
+    committed: bool = True
+
+
+# ── read_records (paged) ──────────────────────────────────
+
+
+class ReadRecordsRequest(_Envelope):
+    """The first page names ``kind`` (and ``since``); every later page names only the token it was given."""
+
+    kind: str
+    since: _dt.datetime | None = None
+    page_token: str | None = None
+    page_size: int = Field(default=DEFAULT_PAGE_SIZE, ge=1)
+
+
+class ReadRecordsPage(_Envelope):
+    """One page. ``next_page_token`` is ``None`` on the last page."""
+
+    kind: str
+    records: list[RawRecord] = Field(default_factory=list)
+    next_page_token: str | None = None
+
+
+# ── write_record ──────────────────────────────────────────
+
+TypedRecord = Annotated[
+    CustomerRecord | SupplierRecord | ItemRecord | LedgerRecord | TaxCodeRecord | VoucherRecord,
+    Field(discriminator="kind"),
+]
+
+
+class WriteRecordRequest(_Envelope):
+    record: TypedRecord
+    key: WriteKey
+
+
+#: The answer to ``write_record`` is a :class:`~erp_connector_sdk.records.WriteResult`, refusals included.
+WriteRecordResponse = WriteResult
+
+
+# ── invoice_state ─────────────────────────────────────────
+
+
+class InvoiceStateRequest(_Envelope):
+    invoice: NormalisedInvoice
+
+
+class InvoiceStateResponse(_Envelope):
+    dispatchable: bool
+    cancelled: bool
+
+
+# ── invoices (1.0 shapes, named) ──────────────────────────
+
+
+class InvoicesResponse(_Envelope):
+    invoices: list[NormalisedInvoice] = Field(default_factory=list)
+
+
+# ── bill_writer ───────────────────────────────────────────
+
+BillOperation = Literal[
+    "describe",
+    "list_vendors",
+    "create_vendor",
+    "backfill_vendor_address",
+    "write_bill",
+    "write_credit_note",
+    "write_po_placeholder",
+    "reserve_request_id",
+    "enqueue_bill",
+    "enqueue_po_placeholder",
+    "attach_source_document",
+    "read_bill_state",
+]
+
+#: Operations that take a voucher.
+VOUCHER_OPERATIONS: frozenset[str] = frozenset(
+    {"write_bill", "write_credit_note", "write_po_placeholder", "enqueue_bill", "enqueue_po_placeholder"}
+)
+
+
+class BillWriterRequest(_Envelope):
+    """One call of a bill writer. Only the fields its ``operation`` takes are read."""
+
+    operation: BillOperation
+    voucher: PurchaseVoucher | None = None
+    # create_vendor
+    name: str = ""
+    tax_id: str = ""
+    postal_code: str = ""
+    address: Address | None = None
+    # backfill_vendor_address
+    vendor_ref: str = ""
+    # enqueue_*
+    inbound_record_id: str = ""
+    request_id: str = ""
+    # attach_source_document, read_bill_state
+    erp_bill_id: str = ""
+    source_document: str = ""
+    source_ref: str = ""
+
+
+class VendorEnvelope(_Envelope):
+    vendor_ref: str
+    name: str
+    tax_id: str = ""
+    postal_code: str = ""
+
+    @classmethod
+    def of(cls, vendor: ExistingVendor) -> VendorEnvelope:
+        return cls(vendor_ref=vendor.vendor_ref, name=vendor.name, tax_id=vendor.tax_id, postal_code=vendor.postal_code)
+
+    def as_vendor(self) -> ExistingVendor:
+        return ExistingVendor(
+            vendor_ref=self.vendor_ref, name=self.name, tax_id=self.tax_id, postal_code=self.postal_code
+        )
+
+
+class BillWriterResponse(_Envelope):
+    """The answer to one bill-writer call. Only the field its operation answers is set."""
+
+    operation: BillOperation
+    writer: BillWriterDescription | None = None
+    vendors: list[VendorEnvelope] | None = None
+    vendor_ref: str | None = None
+    written: bool | None = None
+    erp_id: str | None = None
+    request_id: str | None = None
+    existing_po_id: str | None = None
+    state: Literal["confirmed", "cancelled"] | None = None
+
+
+__all__ = [
+    "DEFAULT_PAGE_SIZE",
+    "MAX_PAGE_SIZE",
+    "VOUCHER_OPERATIONS",
+    "BillOperation",
+    "BillWriterDescription",
+    "BillWriterRequest",
+    "BillWriterResponse",
+    "CommandRequest",
+    "CommandResult",
+    "CommitSyncPositionResponse",
+    "ConnectorDescription",
+    "DescribeRequest",
+    "DescribeResponse",
+    "DetectVersionResponse",
+    "ErrorBody",
+    "ExtensionFieldsRequest",
+    "ExtensionFieldsResponse",
+    "InvoiceStateRequest",
+    "InvoiceStateResponse",
+    "InvoicesResponse",
+    "ReadRecordsPage",
+    "ReadRecordsRequest",
+    "TypedRecord",
+    "VendorEnvelope",
+    "VersionDescription",
+    "WriteRecordRequest",
+    "WriteRecordResponse",
+    "dump",
+]

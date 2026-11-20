@@ -255,7 +255,7 @@ class RateLimiter:
         The host's id for the connection — limits are per connection; ``None``
         shares the one budget named ``"default"``. Before
         0.4.0 this keyword was ``tenant_connector_id``; that spelling is accepted
-        with a ``DeprecationWarning`` until 0.5.0.
+        with a ``DeprecationWarning`` until 0.6.0.
     rpm : int | None
         Requests per minute.  Defaults to the ``default_rpm`` the connector's manifest
         declares, else ``FALLBACK_RATE_LIMIT``.
@@ -300,7 +300,7 @@ class RateLimiter:
 
     @property
     def tenant_connector_id(self) -> str:
-        """``connection_id`` under its name before 0.4.0. Read it as ``connection_id``; this goes in 0.5.0."""
+        """``connection_id`` under its name before 0.4.0. Read it as ``connection_id``; this goes in 0.6.0."""
         return self.connection_id
 
     # ── time, read at the moment of use ───────────────────

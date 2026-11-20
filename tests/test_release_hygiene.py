@@ -138,12 +138,16 @@ _VOCABULARY = re.compile(
 
 #: Names that must stay for now, each for its reason, and only in the files named.
 _KEPT_NAMES: dict[str, frozenset[str]] = {
-    # The keyword's spelling before 0.4.0, accepted until 0.5.0 (see the keyword case below).
+    # The keyword's spelling before 0.4.0, accepted until 0.6.0 (see the keyword case below).
     "erp_connector_sdk/_compat.py": frozenset({"tenant_connector_id"}),
     "erp_connector_sdk/adapter.py": frozenset({"tenant_connector_id", "accepts_tenant_connector_id"}),
     "erp_connector_sdk/toolkit/rate_limiter.py": frozenset({"tenant_connector_id"}),
     "erp_connector_sdk/toolkit/graphql.py": frozenset({"tenant_connector_id"}),
     "CHANGELOG.md": frozenset({"tenant_connector_id", "accepts_tenant_connector_id", "asp_reference_id"}),
+    # The README's table of names on their way out, and the wire field that is not one of them.
+    "README.md": frozenset({"tenant_connector_id", "accepts_tenant_connector_id"}),
+    # A field of the wire protocol: on the wire and in installed agents, so never renamed.
+    "erp_connector_sdk/agent_protocol.py": frozenset({"tenant_connector_id"}),
     # The ERP's own identifier for the company it holds (a Xero organisation, a Business
     # Central environment). The name is the word several ERPs use for it.
     "erp_connector_sdk/connection.py": frozenset({"erp_tenant_id"}),
@@ -547,3 +551,69 @@ def test_a_connection_s_id_is_read_only_when_the_adapter_takes_it():
     assert authenticate_connection(TakesNewId(), {}, with_id) == "ok"
     assert authenticate_connection(TakesOldId(), {}, with_id) == "ok"
     assert seen == [("none", {"k": 1}), ("none", {"k": 2}), ("new", "42"), ("old", "42")]
+
+
+_PLAINBOOKS_API = r"""
+import json, pathlib, requests
+_fixtures = pathlib.Path("plainbooks/tests/fixtures/api_v1")
+_final = json.loads((_fixtures / "normalise" / "final_invoice.json").read_text())
+
+
+class _Answer:
+    ok = True
+    status_code = 200
+
+    def __init__(self, body):
+        self._body = body
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        return None
+
+
+def _get(self, url, params=None, **kwargs):
+    # Plainbooks' API, answered from the README's own fixtures: one final invoice, one draft, one cancelled.
+    assert url.startswith("https://api.plainbooks.example/"), url
+    if url.endswith("/invoices"):
+        return _Answer({"invoices": [_final, {**_final, "id": "inv-1002", "status": "draft"},
+                                     {**_final, "id": "inv-1003", "status": "cancelled"}]})
+    raise AssertionError(url)
+
+
+requests.Session.get = _get
+"""
+
+
+def test_readme_host_walkthrough_runs(tmp_path):
+    """The README's host walkthrough, run as written: discover, register, authenticate, poll, filter, commit."""
+    files, runs = _readme_blocks()
+    assert "host" in runs, "the README shows a host polling a connector"
+    for name, body in files.items():
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf-8")
+    walkthrough = runs["host"]
+    for step in (
+        'entry_points(group="erp_connectors")',
+        "registry.register(",
+        "authenticate_connection(",
+        "fetch_invoices_since(",
+        "is_dispatchable(",
+        "is_cancelled(",
+        "commit_sync_position()",
+    ):
+        assert step in walkthrough, step
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), str(REPO_ROOT)])}
+    run = subprocess.run(  # noqa: S603 — our own interpreter, the README's own snippet
+        [sys.executable, "-c", _PLAINBOOKS_API + walkthrough],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
+    # Plainbooks has no cancel state, so its cancelled invoice is simply not final.
+    assert run.stdout.splitlines() == ["hand on PB-1001", "not final yet inv-1002", "not final yet inv-1003"]

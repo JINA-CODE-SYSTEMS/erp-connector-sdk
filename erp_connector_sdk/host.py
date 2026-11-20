@@ -755,7 +755,12 @@ _self_delivery_judge: SelfDeliveryJudge = _nobody_else_delivers
 
 
 def install_self_delivery_judge(judge: SelfDeliveryJudge) -> None:
-    """Make *judge* the host's way of saying whether an ERP already delivers a document itself."""
+    """Make *judge* the host's way of saying whether an ERP already delivers a document itself.
+
+    Optional and platform-specific: only a host that itself delivers documents on a
+    network the ERP can also deliver on needs it. Any other host leaves the default,
+    which blocks nothing. A candidate for removal in a later major version.
+    """
     global _self_delivery_judge  # noqa: PLW0603 — the port IS this one module-level slot
     _self_delivery_judge = judge
 
@@ -798,7 +803,11 @@ _agent_commander: AgentCommander = _no_agents
 
 
 def install_agent_commander(commander: AgentCommander) -> None:
-    """Make *commander* the host's way of sending a command to an edge agent."""
+    """Make *commander* the host's way of sending a command to an edge agent.
+
+    :class:`erp_connector_sdk.remote.HttpsCommander` is one: it posts each command
+    to a gateway or to an agent in local mode.
+    """
     global _agent_commander  # noqa: PLW0603 — the port IS this one module-level slot
     _agent_commander = commander
 
@@ -832,7 +841,13 @@ _agent_advertiser: AgentAdvertiser = _advertises_nothing
 
 
 def install_agent_advertiser(advertiser: AgentAdvertiser) -> None:
-    """Make *advertiser* the host's record of what each edge agent advertised."""
+    """Make *advertiser* the host's record of what each edge agent advertised.
+
+    Optional and platform-specific: it serves agents older than protocol 1.1, which
+    advertise their connectors to one gateway. From 1.1 the remote adapter asks the
+    far side itself (``describe_connector``). A candidate for removal in a later major
+    version.
+    """
     global _agent_advertiser  # noqa: PLW0603 — the port IS this one module-level slot
     _agent_advertiser = advertiser
 
@@ -1144,7 +1159,12 @@ _declaration_reader: DeclarationReader = _nobody_reads_memos
 
 
 def install_declaration_reader(reader: DeclarationReader) -> None:
-    """Make *reader* the host's way of saying what a memo declares."""
+    """Make *reader* the host's way of saying what a memo declares.
+
+    Optional and platform-specific: only a host that turns invoices into tax
+    documents reads tax declarations out of memos. Any other host leaves the
+    default, under which no memo declares anything.
+    """
     global _declaration_reader  # noqa: PLW0603 — the port IS this one module-level slot
     _declaration_reader = reader
 
@@ -1178,7 +1198,12 @@ _tax_rate_source: TaxRateSource = _no_rate_on_record
 
 
 def install_tax_rate_source(source: TaxRateSource) -> None:
-    """Make *source* the host's way of saying what rate a tax category carries in a country."""
+    """Make *source* the host's way of saying what rate a tax category carries in a country.
+
+    Optional and platform-specific: only a host that needs a line's tax worked out
+    where the ERP states none installs it. Without it the amount is left empty and
+    flagged, never guessed.
+    """
     global _tax_rate_source  # noqa: PLW0603 — the port IS this one module-level slot
     _tax_rate_source = source
 
