@@ -3,6 +3,25 @@
 Every release is a tag, `v<version>`, and a tag is never moved. What a version
 number promises is in the README, under *What a version number promises*.
 
+## 0.5.1
+
+- `RemoteAdapter.supports()` sends nothing to the far side again, as the agent proxy
+  did before 0.5.0: it answers from what the far side declared once that has been asked
+  (`describe()`, or a whole-books question), and from the 1.0 set and the host's record
+  until then.
+- `reads_records()` and `writes_records()` raise the port's error when the far side
+  could not be asked what it declares, instead of answering "no": an unreachable agent
+  no longer reads as a connector that reads nothing.
+- A host port written to the 1.0 contract (a plain `AgentDispatchError` with the agent's
+  `unknown_command` in its text) is understood: the remote adapter falls back as it does
+  for `AgentCommandUnsupported`. A failure with the code `poll_skipped` is raised as
+  `PollSkipped`. The `AgentCommander` docstring says which error to raise for what.
+- `HttpsCommander` reports a far side it cannot connect to (a connect timeout included)
+  as `AgentOfflineError`, and every other transport failure as `AgentDispatchError`,
+  never as a `requests` exception.
+- `register_remote_connectors` refuses a code that is an in-process connector's alias
+  (`ManifestConflict`), as its docstring said, instead of shadowing it.
+
 ## 0.5.0
 
 ### Added

@@ -53,6 +53,7 @@ from erp_connector_sdk.agent_protocol import (
     ERROR_BILL_WRITE,
     ERROR_DUPLICATE_BILL,
     ERROR_NO_BILL_WRITER,
+    ERROR_POLL_SKIPPED,
     ERROR_UNAUTHORISED,
     ERROR_UNKNOWN_COMMAND,
     ERROR_UNRESOLVED_VOUCHER,
@@ -120,7 +121,12 @@ def _unsupported(exc: AgentDispatchError) -> bool:
     """Whether *exc* says the far side does not know the command, in either protocol version's words."""
     if isinstance(exc, AgentCommandUnsupported):
         return True
-    return isinstance(exc, AgentCommandFailed) and exc.code in (ERROR_UNSUPPORTED_COMMAND, ERROR_UNKNOWN_COMMAND)
+    if isinstance(exc, AgentCommandFailed):
+        return exc.code in (ERROR_UNSUPPORTED_COMMAND, ERROR_UNKNOWN_COMMAND)
+    # A port written to the 1.0 contract raises a plain AgentDispatchError, with the agent's error code in its text.
+    return not isinstance(exc, AgentOfflineError) and any(
+        code in str(exc) for code in (ERROR_UNSUPPORTED_COMMAND, ERROR_UNKNOWN_COMMAND)
+    )
 
 
 class RemoteAdapter(BaseERPAdapter):
@@ -191,6 +197,7 @@ class RemoteAdapter(BaseERPAdapter):
                 # Not answered this time (offline, timed out, a gateway that reports failures in its
                 # own words): answer from the 1.0 set now, and ask again next time.
                 logger.warning("%s: describe_connector was not answered: %s", self._remote_connector_type, exc)
+                self.__dict__["_describe_error"] = exc
                 return None
         self.__dict__["_description"] = found
         if found is not None:
@@ -208,7 +215,10 @@ class RemoteAdapter(BaseERPAdapter):
         return found
 
     def supports(self, capability: str) -> bool:
-        if self._remote_connector_type and self.describe() is not None:
+        # No I/O here, as before 1.1: a host asks supports() often and expects a quick answer. What the far
+        # side declares is used once it has been asked (describe(), or a books question below).
+        described = self.__dict__.get("_description", _UNASKED)
+        if described is not _UNASKED and described is not None:
             return capability in self.capabilities
         if capability in type(self).capabilities:
             return True
@@ -217,12 +227,18 @@ class RemoteAdapter(BaseERPAdapter):
         # A 1.0 far side: what the agent advertised is the host's record of it.
         return capability in agent_capabilities(self._agent_id, self._remote_connector_type)
 
+    def _described_or_raise(self) -> None:
+        """Ask the far side what it declares. Not answered (offline, timed out) raises: "reads nothing"
+        must not be mistaken for "could not ask". A 1.0 far side answers from the 1.0 set."""
+        if self.describe() is None and "_description" not in self.__dict__:
+            raise self.__dict__["_describe_error"]
+
     def reads_records(self, kind: str) -> bool:
-        self.describe()
+        self._described_or_raise()
         return super().reads_records(kind)
 
     def writes_records(self, kind: str) -> bool:
-        self.describe()
+        self._described_or_raise()
         return super().writes_records(kind)
 
     # ── health ─────────────────────────────────────────────
@@ -266,6 +282,10 @@ class RemoteAdapter(BaseERPAdapter):
             data = self._dispatch(CommandType.FETCH_INVOICES_SINCE, {"since": since.isoformat()})
         except AgentCommandSkipped as exc:
             raise PollSkipped(exc.reason) from exc
+        except AgentCommandFailed as exc:
+            if exc.code == ERROR_POLL_SKIPPED:  # a host port that reports a skip as a failure with its code
+                raise PollSkipped(exc.message) from exc
+            raise
         return [NormalisedInvoice.model_validate(item) for item in data.get("invoices", [])]
 
     def fetch_invoices_bulk(self, document_ids: list[str]) -> list[NormalisedInvoice]:
@@ -558,10 +578,13 @@ class HttpsCommander:
                 verify=self._verify,
                 cert=self._cert,
             )
+        except requests.ConnectionError as exc:
+            # Before Timeout: a ConnectTimeout is both, and a far side that cannot be connected to is offline.
+            raise AgentOfflineError(f"{self.base_url} cannot be reached: {exc.__class__.__name__}") from exc
         except requests.Timeout as exc:
             raise AgentDispatchError(f"{command} was not answered within {timeout:g}s by {self.base_url}") from exc
-        except requests.ConnectionError as exc:
-            raise AgentOfflineError(f"{self.base_url} cannot be reached: {exc.__class__.__name__}") from exc
+        except requests.RequestException as exc:
+            raise AgentDispatchError(f"{command} to {self.base_url} failed: {exc.__class__.__name__}") from exc
         status = getattr(response, "status_code", 0)
         if status in (401, 403):
             raise AgentCommandFailed(ERROR_UNAUTHORISED, f"{self.base_url} refused this caller's credential")
@@ -655,9 +678,13 @@ def register_remote_connectors(
     for entry in codes:
         code, name = (entry.code, entry.name) if isinstance(entry, ConnectorDescription) else (str(entry), "")
         existing = registry.get_manifest(code)
-        if existing is not None and isinstance(existing.adapter, type) and issubclass(existing.adapter, RemoteAdapter):
-            held.append(existing)
-            continue
+        if existing is not None:
+            if isinstance(existing.adapter, type) and issubclass(existing.adapter, RemoteAdapter):
+                held.append(existing)
+                continue
+            from erp_connector_sdk.registry import ManifestConflict
+
+            raise ManifestConflict(f"'{code}' already names the in-process connector '{existing.code}'")
         held.append(registry.register(remote_manifest(code, name=name, commander=commander)))
     return held
 

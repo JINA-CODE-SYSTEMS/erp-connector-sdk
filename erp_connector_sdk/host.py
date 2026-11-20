@@ -788,7 +788,12 @@ def self_delivery(source: str, facts: Mapping[str, Any]) -> SelfDelivery:
 
 #: ``commander(agent_id, command, payload, timeout)`` sends one command and answers the
 #: agent's result. It raises ``AgentOfflineError`` when the agent is not there to take it,
-#: and ``AgentDispatchError`` when the command failed or was not answered in time.
+#: and ``AgentDispatchError`` when the command failed or was not answered in time. From
+#: protocol 1.1 it raises the subclass that says how a command ended where it can:
+#: ``AgentCommandFailed(code, message)`` with the agent's error code,
+#: ``AgentCommandSkipped`` for a skipped poll, ``AgentCommandUnsupported`` for an unknown
+#: command (``erp_connector_sdk.remote.result_or_raise`` does this from a ``CommandResult``).
+#: A plain ``AgentDispatchError`` whose text carries the code is still understood.
 AgentCommander = Callable[[str, str, dict[str, Any], float], dict[str, Any]]
 
 

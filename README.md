@@ -406,7 +406,7 @@ the port `erp_connector_sdk.host.install_agent_commander`.
 Installs are from git tags; there is no package registry.
 
 ```
-pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.5.0"
+pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.5.1"
 ```
 
 An application pins a tag exactly. A library that depends on the SDK declares

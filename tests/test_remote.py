@@ -95,6 +95,11 @@ def test_a_host_polls_invoices_from_a_far_side_with_the_sdk_alone(base_url):
 def test_supports_answers_what_the_far_side_declares():
     runner = FakeRunner()
     _, adapter = _host("https://gateway.example.test", runner)
+    # supports() sends nothing (a host asks it often): before the far side is asked, the 1.0 set answers.
+    sent = len(runner.requests)
+    assert adapter.supports(FETCH) and not adapter.supports(BOOKS_READ)
+    assert len(runner.requests) == sent
+    assert adapter.describe() is not None
     assert adapter.supports(FETCH) and adapter.supports(BOOKS_READ) and adapter.supports(BOOKS_WRITE)
     assert adapter.reads_records("customer") and not adapter.reads_records("item")
     assert adapter.writes_records("ledger") and not adapter.writes_records("voucher")
@@ -304,3 +309,74 @@ def test_a_fresh_environment_with_only_the_sdk_reaches_a_remote_connector(tmp_pa
         "types": ["NormalisedInvoice"],
         "urls": [f"{base_url}/v1/commands"],
     }
+
+
+def test_what_a_port_written_to_the_1_0_contract_raises_is_understood(monkeypatch):
+    """A host port that raises plain AgentDispatchError, with the agent's code in its text."""
+    from erp_connector_sdk.agent_protocol import AgentDispatchError
+
+    def old_port(agent_id, command, payload, timeout):
+        if command in ("commit_sync_position", "detect_version"):
+            raise AgentDispatchError(f"agent answered failed: unknown_command: No handler for {command}")
+        if command == "fetch_invoices_since":
+            raise AgentCommandFailed("poll_skipped", "backing off")
+        return {}
+
+    monkeypatch.setattr(host, "_agent_commander", old_port)
+    adapter = RemoteAdapter()
+    adapter.authenticate({"agent_id": "a-1", "remote_connector_type": "tally"})
+    adapter.commit_sync_position()
+    assert adapter.detect_version() is None
+    with pytest.raises(PollSkipped, match="backing off"):
+        adapter.fetch_invoices_since(datetime(2026, 6, 1, tzinfo=UTC))
+
+
+def test_an_unanswered_describe_is_not_read_as_reads_nothing(monkeypatch):
+    def offline(agent_id, command, payload, timeout):
+        raise AgentOfflineError("the agent is not there")
+
+    monkeypatch.setattr(host, "_agent_commander", offline)
+    adapter = RemoteAdapter()
+    adapter.authenticate({"agent_id": "a-1", "remote_connector_type": "tally"})
+    with pytest.raises(AgentOfflineError):
+        adapter.reads_records("customer")
+    with pytest.raises(AgentOfflineError):
+        adapter.writes_records("customer")
+
+
+def test_every_transport_failure_is_one_of_the_ports_errors():
+    import requests
+
+    from erp_connector_sdk.agent_protocol import AgentDispatchError
+
+    class Failing:
+        def __init__(self, exc):
+            self.exc = exc
+
+        def post(self, *args, **kwargs):
+            raise self.exc
+
+    unreachable = HttpsCommander("https://agent.example.test", TOKEN, session=Failing(requests.ConnectTimeout("x")))
+    with pytest.raises(AgentOfflineError):
+        unreachable("", "health_check", {}, 1)
+    cut = HttpsCommander(
+        "https://agent.example.test", TOKEN, session=Failing(requests.exceptions.ChunkedEncodingError())
+    )
+    with pytest.raises(AgentDispatchError):
+        cut("", "health_check", {}, 1)
+    slow = HttpsCommander("https://agent.example.test", TOKEN, session=Failing(requests.ReadTimeout("x")))
+    with pytest.raises(AgentDispatchError) as timed_out:
+        slow("", "health_check", {}, 1)
+    assert not isinstance(timed_out.value, AgentOfflineError)
+
+
+def test_a_remote_code_never_shadows_an_in_process_connectors_alias():
+    from erp_connector_sdk.registry import ManifestConflict
+
+    registry = ConnectorRegistry()
+    registry.register(
+        ConnectorManifest(code="ledgerly", aliases=("ledgerly_books",), adapter="tests.remote_fakes.LedgerlyAdapter")
+    )
+    with pytest.raises(ManifestConflict):
+        register_remote_connectors(registry, ["ledgerly_books"])
+    assert registry.canonical_code("ledgerly_books") == "ledgerly"
