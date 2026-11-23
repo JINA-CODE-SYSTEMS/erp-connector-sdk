@@ -46,6 +46,8 @@ from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
+from pydantic import ValidationError
+
 from erp_connector_sdk.adapter import BaseERPAdapter, PollSkipped
 from erp_connector_sdk.agent_protocol import (
     CONNECTION_FIELD,
@@ -84,7 +86,15 @@ from erp_connector_sdk.capabilities import DISCOVERY, ERROR_WB, FETCH, NORMALISE
 from erp_connector_sdk.host import agent_capabilities, agent_command
 from erp_connector_sdk.invoice import NormalisedInvoice
 from erp_connector_sdk.manifest import ConnectorManifest
-from erp_connector_sdk.records import BookRecord, RawRecord, UnsupportedRecordKind, WriteKey, WriteResult
+from erp_connector_sdk.records import (
+    BookRecord,
+    ControlFacts,
+    NotTypeable,
+    RawRecord,
+    UnsupportedRecordKind,
+    WriteKey,
+    WriteResult,
+)
 from erp_connector_sdk.types import (
     EntityMetadata,
     ErrorPayload,
@@ -96,6 +106,7 @@ from erp_connector_sdk.types import (
 from erp_connector_sdk.versions import SourceVersion
 from erp_connector_sdk.wire import (
     DEFAULT_PAGE_SIZE,
+    MAX_TYPE_RECORDS,
     BillWriterDescription,
     BillWriterRequest,
     BillWriterResponse,
@@ -107,6 +118,8 @@ from erp_connector_sdk.wire import (
     ExtensionFieldsResponse,
     InvoiceStateResponse,
     ReadRecordsPage,
+    TypeRecordsRequest,
+    TypeRecordsResponse,
     dump,
 )
 
@@ -143,6 +156,8 @@ class RemoteAdapter(BaseERPAdapter):
     commander: ClassVar[Commander | None] = None
     #: How many records a ``read_records`` page asks for.
     page_size: ClassVar[int] = DEFAULT_PAGE_SIZE
+    #: How many records one ``type_records`` command carries.
+    type_batch: ClassVar[int] = MAX_TYPE_RECORDS
     #: Whether ``authenticate`` refuses a configuration with no agent (the 1.0 proxy's rule).
     requires_agent: ClassVar[bool] = False
 
@@ -240,6 +255,31 @@ class RemoteAdapter(BaseERPAdapter):
     def writes_records(self, kind: str) -> bool:
         self._described_or_raise()
         return super().writes_records(kind)
+
+    def control_facts(self) -> ControlFacts | None:
+        """The far side's connector's control facts, read from its description once.
+
+        Not answered (offline, timed out) raises, as :meth:`reads_records` does. A far
+        side older than 1.2, or a connector that states none, answers ``None``. Facts this
+        SDK cannot read raise :class:`AgentDispatchError` here, and only here: the rest of
+        the description is still used. They are never copied onto the class, because a
+        class registered once is kept as it is.
+        """
+        cached = self.__dict__.get("_control_facts", _UNASKED)
+        if cached is not _UNASKED:
+            return cached  # type: ignore[no-any-return]
+        self._described_or_raise()
+        described = self.describe()
+        facts: ControlFacts | None = None
+        if described is not None and described.control_facts is not None:
+            try:
+                facts = ControlFacts.model_validate(described.control_facts)
+            except ValidationError as exc:
+                raise AgentDispatchError(
+                    f"{self._remote_connector_type}'s control facts are not readable by this SDK: {exc}"
+                ) from exc
+        self.__dict__["_control_facts"] = facts
+        return facts
 
     # ── health ─────────────────────────────────────────────
 
@@ -392,6 +432,63 @@ class RemoteAdapter(BaseERPAdapter):
             if not page.next_page_token:
                 return
             page = self._read_page({"kind": kind, "page_token": page.next_page_token})
+
+    def typed_record(self, record: RawRecord) -> BookRecord:
+        """*record* typed by the far side's connector: one ``type_records`` command."""
+        out = next(iter(self.typed_records([record])))
+        if isinstance(out, NotTypeable):
+            raise out
+        return out
+
+    def typed_records(self, records: Iterable[RawRecord]) -> Iterator[BookRecord | NotTypeable]:
+        """*records* typed by the far side's connector, :attr:`type_batch` to a command, in order.
+
+        A far side older than 1.2 cannot type: ``UnsupportedRecordKind`` is raised, and
+        nothing is typed here instead.
+        """
+        batch = max(1, min(self.type_batch, MAX_TYPE_RECORDS))  # no command carries more than a far side takes
+        chunk: list[RawRecord] = []
+        for record in records:
+            chunk.append(record)
+            if len(chunk) >= batch:
+                yield from self._type_chunk(chunk)
+                chunk = []
+        if chunk:
+            yield from self._type_chunk(chunk)
+
+    def _type_chunk(self, chunk: list[RawRecord]) -> list[BookRecord | NotTypeable]:
+        try:
+            data = self._dispatch(CommandType.TYPE_RECORDS, dump(TypeRecordsRequest(records=chunk)))
+        except AgentDispatchError as exc:
+            if isinstance(exc, AgentCommandFailed) and exc.code == ERROR_UNSUPPORTED_RECORD_KIND:
+                # The far side's message names the kind it does not type; the first record's otherwise.
+                kind = next((r.kind for r in chunk if f"{r.kind!r}" in exc.message), chunk[0].kind)
+                raise UnsupportedRecordKind(self._remote_connector_type, kind, "type") from exc
+            if _unsupported(exc):
+                refused = UnsupportedRecordKind(self._remote_connector_type, chunk[0].kind, "type")
+                refused.args = (f"{refused} (the far side is older than protocol 1.2)",)
+                raise refused from exc
+            raise
+        results = TypeRecordsResponse.model_validate(data).results
+        if len(results) != len(chunk) or any(
+            (outcome.kind, outcome.erp_id) != (raw.kind, raw.erp_id)
+            for outcome, raw in zip(results, chunk, strict=True)
+        ):
+            raise AgentDispatchError("type_records answered for records it was not asked about")
+        label = self._label() if any(outcome.record is None for outcome in results) else ""
+        typed: list[BookRecord | NotTypeable] = []
+        for raw, outcome in zip(chunk, results, strict=True):
+            if outcome.record is not None:
+                typed.append(outcome.record)
+            else:
+                # Built from the caller's own raw record: only the reason came over the wire.
+                typed.append(NotTypeable(raw, outcome.not_typeable or "", label=label))
+        return typed
+
+    def _label(self) -> str:
+        """The far side's name for its connector, as a ``NotTypeable`` message names it."""
+        described = self.describe()
+        return (described.name if described is not None else "") or self._remote_connector_type
 
     def write_record(self, record: BookRecord, key: WriteKey) -> WriteResult:
         try:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import pickle
 import re
 from decimal import Decimal
 
@@ -28,15 +29,19 @@ from erp_connector_sdk.records import (
     RECORD_SHAPES,
     REFUSED_MISSING_DEPENDENCY,
     REFUSED_UNSUPPORTED_KIND,
+    AccountMatch,
     Address,
     Contact,
+    ControlFacts,
     CustomerRecord,
     ItemLedgers,
     ItemRecord,
     LedgerNature,
     LedgerRecord,
+    NotTypeable,
     OpeningBalance,
     OpeningStock,
+    PartyControl,
     PaymentTerms,
     Posting,
     RawRecord,
@@ -265,7 +270,7 @@ def test_record_shapes_carry_no_jurisdiction_vocabulary():
         words[kind] = "a record kind"
         for name, owner in _all_fields(shape).items():
             words[name] = f"a field of {owner.__name__}"
-    for model in (RawRecord, WriteKey, WriteResult, RecordRef):
+    for model in (RawRecord, WriteKey, WriteResult, RecordRef, AccountMatch, PartyControl, ControlFacts):
         for name in model.model_fields:
             words[name] = f"a field of {model.__name__}"
     for enum in (Side, LedgerNature, VoucherType):
@@ -530,3 +535,282 @@ def test_books_flags_must_match_the_methods():
     assert check_connector(GateHost(registry), "flag_no_method").baseline_ok
     ratcheted = GateHost(registry, graduated=lambda: {"flag_no_method": frozenset({"books_write"})})
     assert [r.id for r in check_connector(ratcheted, "flag_no_method").graduated_regressions()] == ["books_write"]
+
+
+# ── typing: a separate, pure step the reading connector answers ──
+
+
+def _raw(kind: str = "customer", erp_id: str = "c-1", source: str = "ledgerbook", **data: object) -> RawRecord:
+    return RawRecord(
+        kind=kind,
+        source_connector=source,
+        erp_id=erp_id,
+        data=data,
+        fetched_at=dt.datetime(2026, 11, 11, tzinfo=dt.UTC),
+    )
+
+
+class _ConnectorsOwn(NotTypeable):
+    """What a connector keeps: its own class, labelled, with the ``(record, reason)`` it always took."""
+
+    def __init__(self, record: RawRecord, reason: str) -> None:
+        super().__init__(record, reason, label="Ledgerbook")
+
+
+def test_not_typeable_is_a_value_error_with_its_reason():
+    raw = _raw(kind="voucher", erp_id="v-7")
+    plain = NotTypeable(raw, "it is cancelled")
+    assert isinstance(plain, ValueError)
+    assert (plain.kind, plain.erp_id, plain.source_connector, plain.reason, plain.label) == (
+        "voucher",
+        "v-7",
+        "ledgerbook",
+        "it is cancelled",
+        "ledgerbook",
+    )
+    assert str(plain) == "ledgerbook voucher 'v-7' has no typed form: it is cancelled"
+
+    # A label names the connector as a person knows it; the record still says which connector read it.
+    labelled = NotTypeable(raw, "it is cancelled", label="Ledgerbook")
+    assert str(labelled) == "Ledgerbook voucher 'v-7' has no typed form: it is cancelled"
+    assert labelled.source_connector == "ledgerbook" and labelled.label == "Ledgerbook"
+    assert str(_ConnectorsOwn(raw, "it is cancelled")) == str(labelled)
+
+
+def test_not_typeable_survives_pickling():
+    """It crosses a process boundary (a worker pool, a queue) as itself, a connector's subclass included."""
+    raw = _raw(kind="ledger", erp_id="l-1")
+    for exc in (
+        NotTypeable(raw, "it sits under no group"),
+        NotTypeable(raw, "it sits under no group", label="Ledgerbook"),
+        _ConnectorsOwn(raw, "it sits under no group"),
+    ):
+        back = pickle.loads(pickle.dumps(exc))  # noqa: S301 — the test's own object
+        assert type(back) is type(exc) and str(back) == str(exc) and back.args == exc.args
+        assert (back.kind, back.erp_id, back.source_connector, back.reason, back.label) == (
+            exc.kind,
+            exc.erp_id,
+            exc.source_connector,
+            exc.reason,
+            exc.label,
+        )
+
+
+_ASSETS = LedgerRecord(source_ref="grp-assets", name="Assets", is_group=True, nature=LedgerNature.ASSET)
+_DEBTORS = LedgerRecord(
+    source_ref="grp-debtors", name="Debtors", is_group=True, nature=LedgerNature.ASSET, parent="grp-assets"
+)
+
+
+def test_account_match_takes_exactly_one_way():
+    AccountMatch(source_ref="grp-debtors")
+    AccountMatch(name="Debtors")
+    AccountMatch(extension="ledgerbook", key="account_type", value="receivable")
+
+    with pytest.raises(ValidationError, match="exactly one way"):
+        AccountMatch()
+    with pytest.raises(ValidationError, match="exactly one way"):
+        AccountMatch(source_ref="grp-debtors", name="Debtors")
+    with pytest.raises(ValidationError, match="exactly one way"):
+        AccountMatch(name="Debtors", extension="ledgerbook", key="account_type", value="receivable")
+    for partial in ({"extension": "ledgerbook", "key": "account_type"}, {"key": "account_type", "value": "x"}):
+        with pytest.raises(ValidationError, match="all three"):
+            AccountMatch(**partial)
+    for empty in ({"source_ref": ""}, {"name": ""}, {"extension": "ledgerbook", "key": "", "value": "x"}):
+        with pytest.raises(ValidationError):
+            AccountMatch(**empty)
+    with pytest.raises(ValidationError, match="colour"):
+        AccountMatch(name="Debtors", colour="teal")
+
+
+def test_account_match_matches():
+    ledger = LedgerRecord(
+        source_ref="l-ar",
+        name="Receivables",
+        nature=LedgerNature.ASSET,
+        extensions={"ledgerbook": {"account_type": "receivable", "number": 3}},
+    )
+    assert AccountMatch(source_ref="l-ar").matches(ledger) and not AccountMatch(source_ref="l-ap").matches(ledger)
+    assert AccountMatch(name="Receivables").matches(ledger) and not AccountMatch(name="receivables").matches(ledger)
+    by_type = AccountMatch(extension="ledgerbook", key="account_type", value="receivable")
+    assert by_type.matches(ledger)
+    assert not AccountMatch(extension="ledgerbook", key="account_type", value="payable").matches(ledger)
+    # A missing namespace, a missing key, a namespace that is not a dict: no match, never an error.
+    assert not AccountMatch(extension="elsewhere", key="account_type", value="receivable").matches(ledger)
+    assert not AccountMatch(extension="ledgerbook", key="kind", value="receivable").matches(ledger)
+    assert not by_type.matches(ledger.model_copy(update={"extensions": {"ledgerbook": "receivable"}}))
+    # A value is compared as the ledger holds it.
+    assert not AccountMatch(extension="ledgerbook", key="number", value="3").matches(ledger)
+
+
+def test_control_facts_refuse():
+    ControlFacts()  # states none
+    whole = ControlFacts(
+        parties=[PartyControl(party="customer", account=AccountMatch(source_ref="grp-debtors"))],
+        built_in=[_ASSETS, _DEBTORS],
+    )
+    assert ControlFacts.model_validate(json.loads(whole.model_dump_json())) == whole
+
+    with pytest.raises(ValidationError, match="one control account per party kind; customer"):
+        ControlFacts(
+            parties=[
+                PartyControl(party="customer", account=AccountMatch(name="Debtors")),
+                PartyControl(party="customer", account=AccountMatch(name="Receivables")),
+            ]
+        )
+    with pytest.raises(ValidationError, match="names 'grp-assets' twice"):
+        ControlFacts(built_in=[_ASSETS, _ASSETS])
+    with pytest.raises(ValidationError, match="not a built_in account listed before it"):
+        ControlFacts(built_in=[_DEBTORS, _ASSETS])  # the parent comes first
+    with pytest.raises(ValidationError, match="not a built_in account listed before it"):
+        ControlFacts(built_in=[_DEBTORS])
+    # An account named by its id is the same in every company only when the ERP creates it.
+    with pytest.raises(ValidationError, match="the customer control names 'grp-debtors'"):
+        ControlFacts(
+            parties=[PartyControl(party="customer", account=AccountMatch(source_ref="grp-debtors"))],
+            built_in=[_ASSETS],
+        )
+    with pytest.raises(ValidationError, match="the opening difference names 'l-opening'"):
+        ControlFacts(opening_difference=AccountMatch(source_ref="l-opening"))
+    with pytest.raises(ValidationError):
+        PartyControl(party="employee", account=AccountMatch(name="Payroll"))
+    with pytest.raises(ValidationError):
+        ControlFacts(built_in=[EXAMPLES["customer"]])
+
+    # By name or by an extension value, an account need not be built in.
+    ControlFacts(
+        parties=[
+            PartyControl(party="supplier", account=AccountMatch(extension="ledgerbook", key="type", value="payable"))
+        ],
+        opening_difference=AccountMatch(name="Opening Balance Adjustments"),
+    )
+
+
+def test_control_facts_lookups():
+    facts = ControlFacts(
+        parties=[
+            PartyControl(party="customer", account=AccountMatch(source_ref="grp-debtors")),
+            PartyControl(party="supplier", account=AccountMatch(extension="ledgerbook", key="type", value="payable")),
+        ],
+        built_in=[_ASSETS, _DEBTORS],
+        opening_difference=AccountMatch(name="Opening Balance Adjustments"),
+    )
+    assert facts.control("customer") == AccountMatch(source_ref="grp-debtors")
+    supplier = facts.control("supplier")
+    assert supplier is not None and supplier.value == "payable"
+    assert facts.control("employee") is None and ControlFacts().control("customer") is None
+    assert facts.built_in_account("grp-debtors") == _DEBTORS and facts.built_in_account("Debtors") is None
+    assert facts.built_in_named("Debtors") == _DEBTORS and facts.built_in_named("grp-debtors") is None
+
+
+class _Typing(_Ledgerbook):
+    connector_type = "typing"
+    books_control_facts = ControlFacts(
+        parties=[PartyControl(party="customer", account=AccountMatch(source_ref="grp-debtors"))],
+        built_in=[_ASSETS, _DEBTORS],
+    )
+
+    def typed_record(self, record):
+        if record.kind != "customer":
+            raise UnsupportedRecordKind(self.connector_type, record.kind, "type")
+        if record.data.get("archived"):
+            raise NotTypeable(record, "it is archived")
+        named = record.data["name"]
+        return CustomerRecord(source_ref=record.erp_id, name=named)
+
+
+def test_the_base_adapter_types_nothing_and_states_no_facts():
+    adapter = _Stub()
+    raw = _raw(source="acme")
+    with pytest.raises(UnsupportedRecordKind) as refused:
+        adapter.typed_record(raw)
+    assert refused.value.kind == "customer" and refused.value.direction == "type"
+    assert str(refused.value) == "acme does not type 'customer' records"
+    with pytest.raises(UnsupportedRecordKind):
+        list(adapter.typed_records([raw]))
+    assert adapter.control_facts() is None and BaseERPAdapter.books_control_facts is None
+
+
+def test_typed_records_keeps_order_and_yields_what_has_no_typed_form():
+    raws = [
+        _raw(erp_id="c-1", name="Northwind Traders"),
+        _raw(erp_id="c-2", archived=True),
+        _raw(erp_id="c-3", name="X"),
+    ]
+    adapter = _Typing()
+    out = list(adapter.typed_records(raws))
+    assert [type(o) for o in out] == [CustomerRecord, NotTypeable, CustomerRecord]
+    assert out[0].source_ref == "c-1" and out[2].source_ref == "c-3"
+    assert out[1].erp_id == "c-2" and out[1].reason == "it is archived"
+    with pytest.raises(NotTypeable):
+        adapter.typed_record(raws[1])  # one at a time, it is raised
+    # A kind the connector does not type is raised, not yielded: no record of it can be typed.
+    with pytest.raises(UnsupportedRecordKind):
+        list(adapter.typed_records([raws[0], _raw(kind="ledger", erp_id="l-1")]))
+    assert adapter.control_facts() is _Typing.books_control_facts
+
+
+def test_typing_and_control_facts_are_held_to_the_books_flags():
+    def result(adapter: type, check: str):
+        report = check_connector(GateHost(_registry(adapter)), adapter.connector_type)
+        return next(r for r in report.results if r.id == check)
+
+    new = {"books_typed", "books_control_facts"}
+    assert new <= set(ALL_CHECK_IDS) and new <= set(CHECK_DESCRIPTIONS)
+
+    class _StatesNone(_Typing):
+        connector_type = "states_none"
+        books_control_facts = ControlFacts()
+
+    from tests.remote_fakes import LedgerlyAdapter
+
+    # Declares none of it, or all of it (an empty ControlFacts states none, and passes): passes both.
+    for adapter in (_Stub, _Typing, _StatesNone, LedgerlyAdapter):
+        for check in ("books_read", "books_write", *sorted(new)):
+            r = result(adapter, check)
+            assert r.passed and r.level == ADOPTION, (adapter.__name__, check, r.detail)
+
+    class _TypesWithoutFlag(_Stub):
+        connector_type = "types_without_flag"
+
+        def typed_record(self, record):
+            return CustomerRecord(source_ref=record.erp_id, name="X")
+
+    class _WritesWithoutFacts(_Stub):
+        connector_type = "writes_without_facts"
+        capabilities = (FETCH, NORMALISE, BOOKS_WRITE)
+        books_write_kinds = frozenset({"customer"})
+
+        def write_record(self, record, key):
+            return WriteResult.written("1")
+
+    class _FactsWithoutBooks(_Stub):
+        connector_type = "facts_without_books"
+        books_control_facts = ControlFacts()
+
+    class _NotFacts(_Typing):
+        connector_type = "not_facts"
+        books_control_facts = {"parties": []}
+
+    # _Ledgerbook reads books and was written before typing: it fails both.
+    for adapter, check, says in (
+        (_Ledgerbook, "books_typed", "typed_record overridden=False"),
+        (_TypesWithoutFlag, "books_typed", "BOOKS_READ declared=False but typed_record overridden=True"),
+        (_Ledgerbook, "books_control_facts", "declared=True but books_control_facts set=False"),
+        (_WritesWithoutFacts, "books_control_facts", "declared=True but books_control_facts set=False"),
+        (_FactsWithoutBooks, "books_control_facts", "declared=False but books_control_facts set=True"),
+        (_NotFacts, "books_control_facts", "is a dict, not a ControlFacts"),
+    ):
+        r = result(adapter, check)
+        assert not r.passed and says in r.detail, (adapter.__name__, check, r.detail)
+    assert result(_WritesWithoutFacts, "books_typed").passed, "typing goes with reading, not writing"
+
+
+def test_a_books_connector_written_for_0_6_passes_the_baseline():
+    """The two new checks are adoption checks: a 0.6 books connector is not broken by them."""
+    registry = _registry(_Ledgerbook)
+    report = check_connector(GateHost(registry), "ledgerbook")
+    assert report.baseline_ok
+    assert {"books_typed", "books_control_facts"} <= {r.id for r in report.adoption_failures}
+    ratcheted = GateHost(registry, graduated=lambda: {"ledgerbook": frozenset({"books_typed"})})
+    assert [r.id for r in check_connector(ratcheted, "ledgerbook").graduated_regressions()] == ["books_typed"]

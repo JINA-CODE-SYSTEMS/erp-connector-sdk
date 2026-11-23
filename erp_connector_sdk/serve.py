@@ -40,7 +40,7 @@ from erp_connector_sdk.agent_protocol import (
     CommandType,
 )
 from erp_connector_sdk.bills import BaseBillWriter, BillWriteError, DuplicateBillError, UnresolvedVoucher
-from erp_connector_sdk.records import RawRecord, UnsupportedRecordKind
+from erp_connector_sdk.records import ControlFacts, NotTypeable, RawRecord, UnsupportedRecordKind
 from erp_connector_sdk.types import ErrorPayload, StatusPayload
 from erp_connector_sdk.wire import (
     MAX_PAGE_SIZE,
@@ -59,6 +59,9 @@ from erp_connector_sdk.wire import (
     InvoiceStateResponse,
     ReadRecordsPage,
     ReadRecordsRequest,
+    TypedOutcome,
+    TypeRecordsRequest,
+    TypeRecordsResponse,
     VendorEnvelope,
     VersionDescription,
     WriteRecordRequest,
@@ -87,7 +90,9 @@ class _NoBillWriter(LookupError):
 def describe_adapter(code: str, adapter: Any, *, name: str = "", bill_writer: Any = None) -> ConnectorDescription:
     """What the connector behind *adapter* (an instance or a class) declares, as the wire carries it.
 
-    *bill_writer* is the connector's bill writer class or instance, when it has one.
+    *bill_writer* is the connector's bill writer class or instance, when it has one. The
+    control facts are read from the class attribute, never by calling a method, so nothing
+    is sent anywhere from here.
     """
     versions = [
         VersionDescription(
@@ -104,7 +109,12 @@ def describe_adapter(code: str, adapter: Any, *, name: str = "", bill_writer: An
         supported_versions=versions,
         requires_credentials=bool(getattr(adapter, "requires_credentials", True)),
         bill_writer=describe_bill_writer(bill_writer) if bill_writer is not None else None,
+        control_facts=_dumped_facts(getattr(adapter, "books_control_facts", None)),
     )
+
+
+def _dumped_facts(facts: Any) -> dict[str, Any] | None:
+    return facts.model_dump(mode="json") if isinstance(facts, ControlFacts) else None
 
 
 def describe_bill_writer(writer: Any) -> BillWriterDescription:
@@ -359,6 +369,21 @@ class CommandAnswerer:
         elif op == "read_bill_state":
             answer.state = writer.read_bill_state(request.erp_bill_id)
         return dump(answer)
+
+    # ── 1.2 ──────────────────────────────────────────────
+
+    @staticmethod
+    def _type_records(adapter: BaseERPAdapter, payload: dict) -> dict:
+        # A record with no typed form is data in the answer; a kind the connector does not type
+        # fails the command (unsupported_record_kind). Nothing is logged per record.
+        request = TypeRecordsRequest.model_validate(payload)
+        results = []
+        for raw, out in zip(request.records, adapter.typed_records(request.records), strict=True):
+            if isinstance(out, NotTypeable):
+                results.append(TypedOutcome(kind=raw.kind, erp_id=raw.erp_id, not_typeable=out.reason))
+            else:
+                results.append(TypedOutcome(kind=raw.kind, erp_id=raw.erp_id, record=out))
+        return dump(TypeRecordsResponse(results=results))
 
 
 __all__ = [

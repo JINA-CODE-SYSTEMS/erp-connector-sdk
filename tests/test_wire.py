@@ -8,15 +8,24 @@ from decimal import Decimal
 
 import pytest
 
-from erp_connector_sdk.agent_protocol import ERROR_UNKNOWN_PAGE_TOKEN, CommandStatus, CommandType
+from erp_connector_sdk.agent_protocol import (
+    ERROR_UNKNOWN_PAGE_TOKEN,
+    ERROR_UNSUPPORTED_RECORD_KIND,
+    PROTOCOL_VERSION,
+    CommandStatus,
+    CommandType,
+)
 from erp_connector_sdk.bills import PurchaseLine, PurchaseVoucher
 from erp_connector_sdk.records import (
     REFUSED_MISSING_DEPENDENCY,
+    AccountMatch,
     Address,
+    ControlFacts,
     CustomerRecord,
     LedgerNature,
     LedgerRecord,
     OpeningBalance,
+    PartyControl,
     RawRecord,
     RecordRef,
     Side,
@@ -24,8 +33,9 @@ from erp_connector_sdk.records import (
     WriteKey,
     WriteResult,
 )
-from erp_connector_sdk.serve import CommandAnswerer
+from erp_connector_sdk.serve import CommandAnswerer, describe_adapter
 from erp_connector_sdk.wire import (
+    MAX_TYPE_RECORDS,
     BillWriterRequest,
     BillWriterResponse,
     CommandRequest,
@@ -37,6 +47,9 @@ from erp_connector_sdk.wire import (
     InvoiceStateRequest,
     ReadRecordsPage,
     ReadRecordsRequest,
+    TypedOutcome,
+    TypeRecordsRequest,
+    TypeRecordsResponse,
     VendorEnvelope,
     WriteRecordRequest,
     dump,
@@ -47,6 +60,16 @@ from tests.remote_fakes import LedgerlyAdapter, invoice
 def _round_trip(model):
     """Through real JSON text, as the wire carries it."""
     return type(model).model_validate(json.loads(json.dumps(dump(model))))
+
+
+def _raw(erp_id: str, **data) -> RawRecord:
+    return RawRecord(
+        kind="customer",
+        source_connector="ledgerly",
+        erp_id=erp_id,
+        data=data,
+        fetched_at=datetime(2026, 6, 1, tzinfo=UTC),
+    )
 
 
 def _voucher() -> VoucherRecord:
@@ -129,6 +152,20 @@ ENVELOPES = [
         operation="list_vendors", vendors=[VendorEnvelope(vendor_ref="v-1", name="Example Supplies BV")]
     ),
     BillWriterResponse(operation="read_bill_state", state="confirmed"),
+    # 1.2: typing, and the control facts in a description.
+    TypeRecordsRequest(records=[_raw("c-1", name="Northwind Traders"), _raw("archived", name="X")]),
+    TypedOutcome(kind="customer", erp_id="c-1", record=CustomerRecord(source_ref="c-1", name="Northwind Traders")),
+    TypedOutcome(kind="voucher", erp_id="v-1", record=_voucher()),
+    TypedOutcome(kind="customer", erp_id="archived", not_typeable="it is archived"),
+    TypeRecordsResponse(
+        results=[
+            TypedOutcome(
+                kind="ledger", erp_id="l-1", record=LedgerRecord(source_ref="l-1", name="Sales", nature="income")
+            ),
+            TypedOutcome(kind="customer", erp_id="archived", not_typeable="it is archived"),
+        ]
+    ),
+    DescribeResponse(connectors=[describe_adapter("ledgerly", LedgerlyAdapter, name="Ledgerly")]),
 ]
 
 
@@ -157,7 +194,7 @@ def test_a_refusal_crosses_as_a_refusal():
 def test_an_unknown_command_is_answered_not_raised():
     answer = CommandAnswerer().answer(LedgerlyAdapter(), "teleport", {})
     assert answer.status == CommandStatus.UNSUPPORTED
-    assert answer.error.code == "unsupported_command" and "1.1" in answer.error.message
+    assert answer.error.code == "unsupported_command" and PROTOCOL_VERSION in answer.error.message
 
 
 def test_read_records_pages_past_one_page_and_forgets_the_read_at_the_end():
@@ -219,3 +256,78 @@ def test_a_skipped_poll_is_its_own_status():
     answer = CommandAnswerer().answer(adapter, CommandType.FETCH_INVOICES_SINCE, {"since": "2026-06-01T00:00:00+00:00"})
     assert answer.status == CommandStatus.SKIPPED
     assert answer.error.code == "poll_skipped" and answer.error.message == "another poller holds the lock"
+
+
+# ── type_records (1.2) ────────────────────────────────────
+
+
+def test_a_typed_outcome_is_one_answer_for_the_record_it_names():
+    customer = CustomerRecord(source_ref="c-1", name="Northwind Traders")
+    with pytest.raises(ValueError, match="exactly one"):
+        TypedOutcome(kind="customer", erp_id="c-1", record=customer, not_typeable="it is archived")
+    with pytest.raises(ValueError, match="exactly one"):
+        TypedOutcome(kind="customer", erp_id="c-1")
+    with pytest.raises(ValueError, match="a supplier record was typed as a customer"):
+        TypedOutcome(kind="supplier", erp_id="c-1", record=customer)
+    # The record travels with its kind, so it comes back as the right shape.
+    back = _round_trip(TypedOutcome(kind="voucher", erp_id="v-1", record=_voucher()))
+    assert isinstance(back.record, VoucherRecord) and back.record.postings[0].amount == Decimal("10.125")
+
+
+def test_a_type_records_request_carries_one_page_at_most():
+    TypeRecordsRequest(records=[_raw(f"c-{i}", name="X") for i in range(MAX_TYPE_RECORDS)])
+    with pytest.raises(ValueError):
+        TypeRecordsRequest(records=[_raw(f"c-{i}", name="X") for i in range(MAX_TYPE_RECORDS + 1)])
+    with pytest.raises(ValueError):
+        TypeRecordsRequest(records=[])
+
+
+def test_a_description_from_before_1_2_has_no_control_facts():
+    older = {"code": "ledgerly", "name": "Ledgerly", "capabilities": ["FETCH", "BOOKS_READ"]}
+    assert ConnectorDescription.model_validate(older).control_facts is None
+    # A newer far side's facts this SDK cannot read are kept as they came: a description never fails on them.
+    newer = {**older, "control_facts": {"parties": [{"party": "employee"}], "budget_lines": []}}
+    assert ConnectorDescription.model_validate(newer).control_facts == newer["control_facts"]
+
+
+def test_type_records_answers_each_record_in_order():
+    adapter = LedgerlyAdapter()
+    raws = [_raw("c-1", name="Northwind Traders"), _raw("archived", name="X"), _raw("c-3", name="X")]
+    answer = CommandAnswerer().answer(adapter, CommandType.TYPE_RECORDS, dump(TypeRecordsRequest(records=raws)))
+    assert answer.status == CommandStatus.SUCCEEDED, answer
+    results = TypeRecordsResponse.model_validate(answer.result).results
+    assert [(o.kind, o.erp_id) for o in results] == [(r.kind, r.erp_id) for r in raws]
+    assert results[0].record == CustomerRecord(source_ref="c-1", name="Northwind Traders")
+    assert results[1].record is None and results[1].not_typeable == "it is archived"
+    assert results[2].record == adapter.typed_record(raws[2])
+
+
+def test_type_records_refuses_a_kind_it_does_not_type_and_an_oversized_batch():
+    adapter = LedgerlyAdapter()
+    ledger = RawRecord(
+        kind="ledger", source_connector="ledgerly", erp_id="l-1", fetched_at=datetime(2026, 6, 1, tzinfo=UTC)
+    )
+    payload = dump(TypeRecordsRequest(records=[_raw("c-1", name="X"), ledger]))
+    answer = CommandAnswerer().answer(adapter, CommandType.TYPE_RECORDS, payload)
+    assert answer.status == CommandStatus.FAILED and answer.error.code == ERROR_UNSUPPORTED_RECORD_KIND
+    assert "does not type 'ledger' records" in answer.error.message
+
+    too_many = {"records": [dump(_raw(f"c-{i}", name="X")) for i in range(MAX_TYPE_RECORDS + 1)]}
+    answer = CommandAnswerer().answer(adapter, CommandType.TYPE_RECORDS, too_many)
+    assert answer.status == CommandStatus.FAILED and answer.error.code == "bad_request"
+    assert CommandAnswerer().answer(adapter, CommandType.TYPE_RECORDS, {}).error.code == "bad_request"
+
+
+def test_a_description_carries_the_control_facts():
+    for adapter in (LedgerlyAdapter, LedgerlyAdapter()):
+        described = describe_adapter("ledgerly", adapter)
+        assert described.control_facts == LedgerlyAdapter.books_control_facts.model_dump(mode="json")
+        assert ControlFacts.model_validate(described.control_facts) == LedgerlyAdapter.books_control_facts
+    facts = ControlFacts(parties=[PartyControl(party="supplier", account=AccountMatch(name="Payables"))])
+    assert _round_trip(ConnectorDescription(code="x", control_facts=dump(facts))).control_facts == dump(facts)
+
+    class _NoBooks(LedgerlyAdapter):
+        books_control_facts = None
+
+    assert describe_adapter("plain", _NoBooks).control_facts is None
+    assert describe_adapter("plain", object()).control_facts is None

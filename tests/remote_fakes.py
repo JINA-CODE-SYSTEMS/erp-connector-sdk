@@ -23,6 +23,14 @@ from erp_connector_sdk.invoice import NormalisedInvoice
 from erp_connector_sdk.records import (
     CUSTOMER,
     LEDGER,
+    AccountMatch,
+    BookRecord,
+    ControlFacts,
+    CustomerRecord,
+    LedgerNature,
+    LedgerRecord,
+    NotTypeable,
+    PartyControl,
     RawRecord,
     RecordRef,
     WriteKey,
@@ -53,6 +61,10 @@ class LedgerlyAdapter(BaseERPAdapter):
     books_read_kinds = frozenset({CUSTOMER})
     books_write_kinds = frozenset({CUSTOMER, LEDGER})
     supported_versions = (SourceVersion("api_v2", "Ledgerly API v2", kind="api_version"),)
+    books_control_facts = ControlFacts(
+        parties=[PartyControl(party="customer", account=AccountMatch(source_ref="debtors"))],
+        built_in=[LedgerRecord(source_ref="debtors", name="Debtors", nature=LedgerNature.ASSET, is_group=True)],
+    )
 
     #: Every call the far side received, in order: what the pairing tests compare.
     calls: list[tuple[str, tuple, dict]]
@@ -141,6 +153,19 @@ class LedgerlyAdapter(BaseERPAdapter):
             )
             for i in range(self.customers)
         )
+
+    def typed_record(self, record: RawRecord) -> BookRecord:
+        self._called("typed_record", record.kind, record.erp_id)
+        if not self.reads_records(record.kind):
+            return super().typed_record(record)
+        if record.source_connector != "ledgerly":
+            raise NotTypeable(record, f"it was read by {record.source_connector!r}, not by this connector")
+        if record.erp_id == "archived":
+            raise NotTypeable(record, "it is archived")
+        named = record.data.get("name")
+        if not isinstance(named, str):
+            raise NotTypeable(record, "it is not a record this connector read")
+        return CustomerRecord(source_ref=record.erp_id, name=named)
 
     def write_record(self, record, key: WriteKey) -> WriteResult:
         self._called("write_record", record.kind, key.as_reference())

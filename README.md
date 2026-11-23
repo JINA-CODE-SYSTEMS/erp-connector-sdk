@@ -50,9 +50,21 @@ can do better:
   write back what happened to the document.
 - `resolve_company_context(raw)` and `resolve_branch_key(raw)`: which company,
   or which branch, issued the document, for an ERP instance that holds several.
-- `read_records(kind)` and `write_record(record, key)`: whole books (customers,
-  suppliers, items, ledgers, tax codes, vouchers), for a connector that moves
-  more than invoices. See `erp_connector_sdk.records`.
+- `read_records(kind)`, `typed_record(record)` and `write_record(record, key)`:
+  whole books (customers, suppliers, items, ledgers, tax codes, vouchers), for a
+  connector that moves more than invoices. See `erp_connector_sdk.records`.
+
+**Typing and control facts.** A read returns the ERP's own record, raw. Typing
+it is a separate step the same connector answers: `typed_record(raw)` is pure (no
+I/O, and it needs no `authenticate` first), so a caller can type a record it
+stored long after the read, and raises `NotTypeable` with a reason a person reads
+for a record that has no typed form (a cancelled transaction, another connector's
+record). `typed_records(raws)` types many and yields each `NotTypeable` in place.
+What is the same in every company the ERP holds (the account each party kind's
+balance sits on, the accounts the ERP is created with, where an opening-balance
+difference goes) is a `ControlFacts` in the class attribute `books_control_facts`.
+`describe_connector` carries it, so a remote adapter's `control_facts()` asks the
+far side once.
 
 **2. A normalised invoice**: `erp_connector_sdk.invoice.NormalisedInvoice`
 carries the ERP's own data in a fixed set of buckets (`header`, `lines`,
@@ -399,9 +411,9 @@ adapter.health_check()
 From there the adapter is used exactly as an in-process one: the host's code
 does not change between the two, and only the base URL changes between a
 gateway and a local agent. Each call is a command of the wire protocol
-(`erp_connector_sdk.agent_protocol`, version 1.1), with the shapes in
-`erp_connector_sdk.wire`; whole books are read in pages and written one record at
-a time, a skipped poll is raised again as `PollSkipped`, and a bill writer is
+(`erp_connector_sdk.agent_protocol`, version 1.2), with the shapes in
+`erp_connector_sdk.wire`; whole books are read in pages, typed in batches by the
+far side's connector and written one record at a time, a skipped poll is raised again as `PollSkipped`, and a bill writer is
 `adapter.bill_writer()`. ERP credentials never cross the wire: the far side keeps
 its own. A far side is built on `erp_connector_sdk.serve.CommandAnswerer`, which
 answers each command by calling a real adapter.
@@ -414,11 +426,11 @@ the port `erp_connector_sdk.host.install_agent_commander`.
 Installs are from git tags; there is no package registry.
 
 ```
-pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.6.0"
+pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.7.0"
 ```
 
 An application pins a tag exactly. A library that depends on the SDK declares
-a version range, e.g. `erp-connector-sdk>=0.6,<0.7`.
+a version range, e.g. `erp-connector-sdk>=0.7,<0.8`.
 
 Optional extras: `cassettes` (recorded HTTP fixtures, through vcrpy) and
 `countries` (reading a country out of free text, through pycountry).
@@ -444,15 +456,15 @@ From 1.0 the usual rule applies: only a major release breaks anything.
 
 | Name | Use instead | Kept until |
 | --- | --- | --- |
-| the keyword `tenant_connector_id` (in `authenticate`, `record_detected_version`, `RateLimiter`, `GraphQLClient`) | `connection_id` | 0.7.0 |
-| `authenticate_with_tc` | `authenticate_connection` | 0.7.0 |
-| `accepts_tenant_connector_id` | `accepts_connection_id` | 0.7.0 |
-| `RateLimiter.tenant_connector_id` | `RateLimiter.connection_id` | 0.7.0 |
+| the keyword `tenant_connector_id` (in `authenticate`, `record_detected_version`, `RateLimiter`, `GraphQLClient`) | `connection_id` | 0.8.0 |
+| `authenticate_with_tc` | `authenticate_connection` | 0.8.0 |
+| `accepts_tenant_connector_id` | `accepts_connection_id` | 0.8.0 |
+| `RateLimiter.tenant_connector_id` | `RateLimiter.connection_id` | 0.8.0 |
 
 Each warns with a `DeprecationWarning` when used. 0.4.0 announced them for
 removal in 0.5.0; 0.5.0 keeps them one minor release longer, because connectors
-released against 0.4 still declare the old keyword. 0.6.0 keeps them once more,
-for the same reason. They go in 0.7.0.
+released against 0.4 still declare the old keyword. 0.6.0 and 0.7.0 each keep
+them once more, for the same reason. They go in 0.8.0.
 
 The wire field `tenant_connector_id` in a command's payload is not one of these:
 it is part of the wire protocol, and a protocol word is never renamed.

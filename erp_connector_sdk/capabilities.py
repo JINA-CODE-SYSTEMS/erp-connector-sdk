@@ -49,9 +49,10 @@ BRANCH_KEY = "BRANCH_KEY"
 # the resolver and the declarations cannot drift.
 SELLER_ADDR_PER_INVOICE = "SELLER_ADDR_PER_INVOICE"
 # The connector reads whole books, not only sales invoices: it overrides
-# ``read_records`` and names the record kinds it reads in ``books_read_kinds``
-# (``erp_connector_sdk.records.RECORD_KINDS``). The flag, the method and a
-# non-empty set of kinds travel together; the conformance gate enforces it.
+# ``read_records`` and ``typed_record`` and names the record kinds it reads in
+# ``books_read_kinds`` (``erp_connector_sdk.records.RECORD_KINDS``). The flag, the
+# methods and a non-empty set of kinds travel together; the conformance gate
+# checks it. With either books flag the connector states its ``books_control_facts``.
 BOOKS_READ = "BOOKS_READ"
 # The connector writes typed book records into its ERP: it overrides
 # ``write_record`` and names the kinds it writes in ``books_write_kinds``. Held

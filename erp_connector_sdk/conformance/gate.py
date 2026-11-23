@@ -65,7 +65,7 @@ from erp_connector_sdk.adapter import (
 )
 from erp_connector_sdk.conformance import fprod
 from erp_connector_sdk.conformance.fixtures import FixtureError, FixtureLibrary
-from erp_connector_sdk.records import RECORD_KINDS
+from erp_connector_sdk.records import RECORD_KINDS, ControlFacts
 from erp_connector_sdk.registry import ConnectorRegistry
 from erp_connector_sdk.versions import validate_declaration
 
@@ -378,6 +378,9 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
             "BOOKS_NO_LOOKUP declared without BOOKS_WRITE: there is no write to de-duplicate",
         )
     add("books_write", ADOPTION, write_ok, write_detail)
+    # A connector that reads books types what it reads: the same rule, with typed_record.
+    add("books_typed", ADOPTION, *_books_consistent(adapter_cls, caps, BOOKS_READ, "typed_record", "books_read_kinds"))
+    add("books_control_facts", ADOPTION, *_control_facts_declared(adapter_cls, caps))
     # Supported source versions. Declaration-level only, like everything else
     # here: it checks the connector SAYS which versions it works against, in a
     # shape a test can parametrise over — not that it does. Fixture coverage per
@@ -428,6 +431,18 @@ def _books_consistent(
     return (not problems), "; ".join(problems)
 
 
+def _control_facts_declared(adapter_cls: type, caps: tuple[str, ...]) -> tuple[bool, str]:
+    """Does a books connector, and only one, state its control facts? ``ControlFacts()`` states none, and passes."""
+    books = BOOKS_READ in caps or BOOKS_WRITE in caps
+    facts = getattr(adapter_cls, "books_control_facts", None)
+    if facts is not None and not isinstance(facts, ControlFacts):
+        return False, f"books_control_facts is a {type(facts).__name__}, not a ControlFacts"
+    states = facts is not None
+    if books != states:
+        return False, f"BOOKS_READ or BOOKS_WRITE declared={books} but books_control_facts set={states}"
+    return True, ""
+
+
 def _fixture_coverage(host: GateHost, code: str) -> tuple[bool, str]:
     """Does every declared version have fixtures for all three flows?
 
@@ -469,6 +484,8 @@ ALL_CHECK_IDS: tuple[str, ...] = (
     "branch_key",
     "books_read",
     "books_write",
+    "books_typed",
+    "books_control_facts",
     "versions_declared",
     "fixtures_per_version",
 )
@@ -572,6 +589,12 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
     ),
     "books_write": (
         "Declares `BOOKS_WRITE`, overrides `write_record` and names the record kinds it writes — all three or none"
+    ),
+    "books_typed": (
+        "Declares `BOOKS_READ`, overrides `typed_record` and names the record kinds it reads — all three or none"
+    ),
+    "books_control_facts": (
+        "Sets `books_control_facts` to a `ControlFacts` exactly when it declares `BOOKS_READ` or `BOOKS_WRITE`"
     ),
     "versions_declared": "Declares `supported_versions`",
     "fixtures_per_version": "Ships a normaliser fixture per declared source version",

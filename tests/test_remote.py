@@ -26,6 +26,8 @@ from erp_connector_sdk.agent_protocol import (
     PROTOCOL_HEADER,
     PROTOCOL_VERSION,
     AgentCommandFailed,
+    AgentCommandUnsupported,
+    AgentDispatchError,
     AgentOfflineError,
     CommandType,
 )
@@ -40,6 +42,8 @@ from erp_connector_sdk.records import (
     ItemRecord,
     LedgerNature,
     LedgerRecord,
+    NotTypeable,
+    RawRecord,
     UnsupportedRecordKind,
     WriteKey,
 )
@@ -49,9 +53,12 @@ from erp_connector_sdk.remote import (
     RemoteAdapter,
     advertised_connectors,
     register_remote_connectors,
+    remote_adapter_class,
+    result_or_raise,
 )
+from erp_connector_sdk.serve import CommandAnswerer, describe_adapter
 from erp_connector_sdk.types import HealthStatusEnum, StatusPayload
-from tests.remote_fakes import TOKEN, FakeRunner
+from tests.remote_fakes import TOKEN, FakeRunner, LedgerlyAdapter
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -380,3 +387,172 @@ def test_a_remote_code_never_shadows_an_in_process_connectors_alias():
     with pytest.raises(ManifestConflict):
         register_remote_connectors(registry, ["ledgerly_books"])
     assert registry.canonical_code("ledgerly_books") == "ledgerly"
+
+
+# ── typing and control facts (1.2) ────────────────────────
+
+
+def _customer(erp_id: str, name: str = "Northwind Traders") -> RawRecord:
+    return RawRecord(
+        kind="customer",
+        source_connector="ledgerly",
+        erp_id=erp_id,
+        data={"name": name},
+        fetched_at=datetime(2026, 6, 1, tzinfo=UTC),
+    )
+
+
+def _loopback(far: LedgerlyAdapter, *, answered=None, described=None):
+    """An in-process commander: the far side's own CommandAnswerer over *far*, then the port's errors.
+
+    *answered* may change a command's result on its way back; *described* replaces the description.
+    """
+    answerer = CommandAnswerer()
+    sent: list[str] = []
+
+    def commander(agent_id, command, payload, timeout):
+        sent.append(str(command))
+        answer = answerer.answer(
+            far,
+            command,
+            payload,
+            caller="loopback",
+            description=described or (lambda: describe_adapter("ledgerly", far, name="Ledgerly")),
+        )
+        result = result_or_raise(command, answer)
+        return answered(str(command), result) if answered else result
+
+    commander.sent = sent  # type: ignore[attr-defined]
+    return commander
+
+
+def _remote(commander) -> RemoteAdapter:
+    adapter = remote_adapter_class("ledgerly", commander=commander)()
+    adapter.authenticate({}, connection_id="host-connection-1")
+    return adapter
+
+
+def test_a_record_is_typed_by_the_far_sides_connector():
+    runner = FakeRunner()
+    _, adapter = _host("https://gateway.example.test", runner)
+    in_process = LedgerlyAdapter()
+
+    raws = list(adapter.read_records("customer"))
+    assert list(adapter.typed_records(raws)) == list(in_process.typed_records(raws))
+    assert adapter.typed_record(raws[0]) == in_process.typed_record(raws[0])
+    assert ("typed_record", ("customer", "c-0"), {}) in runner.adapter.calls, "the far side's connector typed it"
+
+    archived = _customer("archived")
+    with pytest.raises(NotTypeable) as refused:
+        adapter.typed_record(archived)
+    assert (refused.value.kind, refused.value.erp_id, refused.value.reason) == (
+        "customer",
+        "archived",
+        "it is archived",
+    )
+    assert refused.value.source_connector == "ledgerly"
+    assert str(refused.value) == "Ledgerly customer 'archived' has no typed form: it is archived"
+    mixed = list(adapter.typed_records([raws[0], archived, raws[1]]))
+    assert [type(o).__name__ for o in mixed] == ["CustomerRecord", "NotTypeable", "CustomerRecord"]
+
+    # A kind the far side's connector does not type is raised, as in-process.
+    ledger = RawRecord(
+        kind="ledger", source_connector="ledgerly", erp_id="l-1", fetched_at=datetime(2026, 6, 1, tzinfo=UTC)
+    )
+    with pytest.raises(UnsupportedRecordKind) as unsupported:
+        list(adapter.typed_records([raws[0], ledger]))
+    assert unsupported.value.kind == "ledger" and unsupported.value.direction == "type"
+
+
+def test_typing_is_sent_in_batches():
+    commander = _loopback(LedgerlyAdapter())
+    adapter = _remote(commander)
+    adapter.type_batch = 2
+    raws = [_customer(f"c-{i}") for i in range(5)]
+    assert [r.source_ref for r in adapter.typed_records(raws)] == [f"c-{i}" for i in range(5)]
+    assert commander.sent.count("type_records") == 3
+    # Nothing is sent before the caller asks for the first answer.
+    commander.sent.clear()
+    lazy = adapter.typed_records(raws)
+    assert commander.sent == []
+    next(lazy)
+    assert commander.sent == ["type_records"]
+
+
+@pytest.mark.parametrize(
+    "older",
+    [
+        AgentCommandUnsupported("type_records", "1.1"),  # a 1.1 far side
+        AgentCommandFailed("unknown_command", "No handler for type_records"),  # a 1.0 agent
+        AgentDispatchError("agent answered failed: unknown_command: No handler for type_records"),  # a 1.0 port
+    ],
+    ids=["1.1", "1.0", "1.0-port"],
+)
+def test_a_far_side_older_than_1_2_cannot_type(older):
+    def commander(agent_id, command, payload, timeout):
+        raise older
+
+    adapter = _remote(commander)
+    with pytest.raises(UnsupportedRecordKind, match=r"older than protocol 1\.2") as refused:
+        adapter.typed_record(_customer("c-1"))
+    assert refused.value.direction == "type" and refused.value.kind == "customer"
+    assert refused.value.connector == "ledgerly"
+
+
+def test_a_mis_assigned_answer_is_refused():
+    def short(command, result):
+        if command == "type_records":
+            result["results"] = result["results"][:-1]
+        return result
+
+    def renamed(command, result):
+        if command == "type_records":
+            result["results"][1]["erp_id"] = "c-9"
+        return result
+
+    raws = [_customer("c-1"), _customer("c-2")]
+    for change in (short, renamed):
+        adapter = _remote(_loopback(LedgerlyAdapter(), answered=change))
+        with pytest.raises(AgentDispatchError, match="records it was not asked about"):
+            list(adapter.typed_records(raws))
+
+
+def test_control_facts_come_from_describe():
+    runner = FakeRunner()
+    _, adapter = _host("https://gateway.example.test", runner)
+    assert adapter.control_facts() == LedgerlyAdapter.books_control_facts
+    assert adapter.control_facts() is adapter.control_facts()
+    described = [r for r in runner.requests if r["json"]["command_type"] == "describe_connector"]
+    assert len(described) == 2, "the host's discovery, and this adapter once"
+    assert type(adapter).books_control_facts is None, "never copied onto the class"
+
+    # A 1.1 far side describes its connector without facts.
+    def older(command, result):
+        if command == "describe_connector":
+            for connector in result["connectors"]:
+                connector.pop("control_facts")
+        return result
+
+    assert _remote(_loopback(LedgerlyAdapter(), answered=older)).control_facts() is None
+
+    # A 1.0 far side cannot describe at all.
+    def oldest(agent_id, command, payload, timeout):
+        raise AgentCommandFailed("unknown_command", f"No handler for {command}")
+
+    assert _remote(oldest).control_facts() is None
+
+    # Not answered: raised, never read as "states none".
+    def offline(agent_id, command, payload, timeout):
+        raise AgentOfflineError("the agent is not there")
+
+    with pytest.raises(AgentOfflineError):
+        _remote(offline).control_facts()
+
+    # Facts this SDK cannot read fail control_facts() alone; the rest of the description still answers.
+    far = LedgerlyAdapter()
+    unreadable = describe_adapter("ledgerly", far, name="Ledgerly")
+    unreadable.control_facts = {"parties": [{"party": "employee", "account": {"name": "Payroll"}}]}
+    adapter = _remote(_loopback(far, described=lambda: unreadable))
+    with pytest.raises(AgentDispatchError, match="control facts are not readable by this SDK"):
+        adapter.control_facts()
+    assert adapter.supports(BOOKS_READ) and adapter.reads_records("customer")

@@ -11,8 +11,9 @@ for. This package is everything it may depend on:
 * :mod:`erp_connector_sdk.auth` - the authenticated session and the auth base;
 * :mod:`erp_connector_sdk.versions` - declared source-system versions;
 * :mod:`erp_connector_sdk.hunt` - what a connector can ask its ERP for directly;
-* :mod:`erp_connector_sdk.records` - whole books: the raw record a connector reads and the six
-  typed records it writes (customers, suppliers, items, ledgers, tax codes, vouchers);
+* :mod:`erp_connector_sdk.records` - whole books: the raw record a connector reads, the six
+  typed records it types it into and writes (customers, suppliers, items, ledgers, tax codes,
+  vouchers), and the control facts of how its ERP keeps books;
 * :mod:`erp_connector_sdk.bills` - booking a received purchase document: ``BaseBillWriter`` and the
   resolved ``PurchaseVoucher`` it is handed;
 * :mod:`erp_connector_sdk.webhooks` - what a connector supplies to receive its ERP's webhooks;

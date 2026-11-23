@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as _dt
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from erp_connector_sdk.agent_protocol import PROTOCOL_VERSION, CommandStatus
 from erp_connector_sdk.bills import ExistingVendor, PurchaseVoucher
@@ -142,6 +142,10 @@ class ConnectorDescription(_Envelope):
     supported_versions: list[VersionDescription] = Field(default_factory=list)
     requires_credentials: bool = True
     bill_writer: BillWriterDescription | None = None
+    #: The connector's :class:`~erp_connector_sdk.records.ControlFacts` as JSON (1.2); ``None`` when it
+    #: states none or the far side is older. Kept as JSON here and read only when a caller asks
+    #: (``RemoteAdapter.control_facts``), so facts this SDK cannot read never break a description.
+    control_facts: dict[str, Any] | None = None
 
 
 class DescribeRequest(_Envelope):
@@ -211,6 +215,43 @@ class WriteRecordRequest(_Envelope):
 
 #: The answer to ``write_record`` is a :class:`~erp_connector_sdk.records.WriteResult`, refusals included.
 WriteRecordResponse = WriteResult
+
+
+# ── type_records (1.2) ────────────────────────────────────
+
+#: The most records one ``type_records`` command carries: one read page types in one command.
+MAX_TYPE_RECORDS = DEFAULT_PAGE_SIZE
+
+
+class TypeRecordsRequest(_Envelope):
+    """Raw records the far side's connector read, to be typed by it."""
+
+    records: list[RawRecord] = Field(..., min_length=1, max_length=MAX_TYPE_RECORDS)
+
+
+class TypedOutcome(_Envelope):
+    """One record's answer: its typed form, or the reason it has none. ``kind`` and ``erp_id`` echo
+    the request's, so an answer is never assigned to the wrong record."""
+
+    kind: str
+    erp_id: str
+    record: TypedRecord | None = None
+    #: The connector's reason, in words a person reads, when the record has no typed form.
+    not_typeable: str | None = None
+
+    @model_validator(mode="after")
+    def _one_answer(self) -> TypedOutcome:
+        if (self.record is None) == (self.not_typeable is None):
+            raise ValueError("a typed outcome is a record or the reason it has none, exactly one")
+        if self.record is not None and self.record.kind != self.kind:
+            raise ValueError(f"a {self.kind} record was typed as a {self.record.kind}")
+        return self
+
+
+class TypeRecordsResponse(_Envelope):
+    """One outcome per record of the request, in its order."""
+
+    results: list[TypedOutcome] = Field(default_factory=list)
 
 
 # ── invoice_state ─────────────────────────────────────────
@@ -309,6 +350,7 @@ class BillWriterResponse(_Envelope):
 __all__ = [
     "DEFAULT_PAGE_SIZE",
     "MAX_PAGE_SIZE",
+    "MAX_TYPE_RECORDS",
     "VOUCHER_OPERATIONS",
     "BillOperation",
     "BillWriterDescription",
@@ -329,6 +371,9 @@ __all__ = [
     "InvoicesResponse",
     "ReadRecordsPage",
     "ReadRecordsRequest",
+    "TypeRecordsRequest",
+    "TypeRecordsResponse",
+    "TypedOutcome",
     "TypedRecord",
     "VendorEnvelope",
     "VersionDescription",

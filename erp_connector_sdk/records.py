@@ -4,11 +4,16 @@ A product that moves a business's books from one ERP to another needs the rest
 of the books (the parties, the items, the chart of accounts, the tax codes and
 every posted transaction) and a way to write them.
 
-THE RULE: reads stay raw, writes take typed records.
+THE RULE: reads stay raw. Typing is a separate, pure step that the connector
+which read a record answers on request
+(:meth:`~erp_connector_sdk.adapter.BaseERPAdapter.typed_record`): it turns its
+own raw record into a typed one, or says it has none (:class:`NotTypeable`). A
+read never types. Writes take typed records.
 
 * A **read** returns the ERP's own record, as a :class:`RawRecord`: a structured
-  dump under a known kind, nothing guessed, custom fields kept. Turning it into
-  anything else is not the connector's job.
+  dump under a known kind, nothing guessed, custom fields kept.
+* **Typing** is asked for separately, of the connector that read the record, and
+  does no I/O: a caller may type a record it stored long after the read.
 * A **write** takes a **typed record**, because a connector cannot be handed
   another ERP's raw dict and be expected to understand it.
 
@@ -37,6 +42,14 @@ hold the ``source_ref`` of a record of the kind the field says. The connector
 writing a record resolves the reference to its own ERP's id; when the record it
 points at is not there yet it refuses with :meth:`WriteResult.missing`, naming
 it. The contract does not order writes. The caller does.
+
+How an ERP keeps its books
+--------------------------
+:class:`ControlFacts` says, once per connector, what is the same in every company
+it connects to: the account each party kind's balance sits on
+(:class:`PartyControl`), the accounts the ERP is created with (``built_in``) and
+where it puts what an opening-balance set does not cover. Each account is named by
+an :class:`AccountMatch`, which finds it among a company's typed ledgers.
 
 Writes are keyed
 ----------------
@@ -93,6 +106,44 @@ class UnsupportedRecordKind(LookupError):
         self.connector, self.kind, self.direction = connector, kind, direction
         known = "" if kind in RECORD_KINDS else f" (known kinds: {', '.join(RECORD_KINDS)})"
         super().__init__(f"{connector or 'connector'} does not {direction} {kind!r} records{known}")
+
+
+class NotTypeable(ValueError):  # noqa: N818 — a signal with a reason, like PollSkipped
+    """A raw record its connector read has no typed form. ``reason`` says why, in words a person reads.
+
+    Raised by ``typed_record`` for a kind the connector types: a cancelled or draft
+    transaction, a record another connector read, data not in the connector's shape.
+    A kind the connector does not type at all is :class:`UnsupportedRecordKind` instead.
+    *label* names the connector in the message; the record's ``source_connector`` when not given.
+    """
+
+    def __init__(self, record: RawRecord, reason: str, *, label: str = "") -> None:
+        self.kind, self.erp_id = record.kind, record.erp_id
+        self.source_connector = record.source_connector
+        self.reason = reason
+        self.label = label or record.source_connector
+        super().__init__(_not_typeable_message(self.label, self.kind, self.erp_id, reason))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt without calling __init__, so a subclass whose own __init__ takes other arguments survives too.
+        return (
+            _rebuild_not_typeable,
+            (type(self), self.kind, self.erp_id, self.source_connector, self.reason, self.label),
+            self.__dict__,
+        )
+
+
+def _not_typeable_message(label: str, kind: str, erp_id: str, reason: str) -> str:
+    return f"{label} {kind} {erp_id!r} has no typed form: {reason}"
+
+
+def _rebuild_not_typeable(
+    cls: type[NotTypeable], kind: str, erp_id: str, source_connector: str, reason: str, label: str
+) -> NotTypeable:
+    exc = cls.__new__(cls)
+    exc.kind, exc.erp_id, exc.source_connector, exc.reason, exc.label = kind, erp_id, source_connector, reason, label
+    ValueError.__init__(exc, _not_typeable_message(label, kind, erp_id, reason))
+    return exc
 
 
 # ── what a read returns ──────────────────────────────────
@@ -262,6 +313,105 @@ class LedgerRecord(_Record):
     is_group: bool = False
     nature: LedgerNature
     opening_balance: OpeningBalance | None = None
+
+
+# ── how an ERP keeps its books ───────────────────────────
+
+
+class AccountMatch(_Part):
+    """How to find one account among a company's typed ledgers. Exactly one way is set:
+    ``source_ref``; ``name``; or ``extension`` + ``key`` + ``value``
+    (``ledger.extensions[extension][key] == value``)."""
+
+    source_ref: str | None = Field(default=None, min_length=1, description="The account's ``source_ref``")
+    name: str | None = Field(default=None, min_length=1, description="The account's name")
+    extension: str | None = Field(default=None, min_length=1, description="A namespace in the ledger's extensions")
+    key: str | None = Field(default=None, min_length=1, description="A key in that namespace")
+    value: str | None = Field(default=None, min_length=1, description="The value the key holds")
+
+    @model_validator(mode="after")
+    def _one_way(self) -> AccountMatch:
+        triple = (self.extension, self.key, self.value)
+        if any(part is not None for part in triple) and not all(part is not None for part in triple):
+            raise ValueError("an extension match takes extension, key and value, all three")
+        ways = sum(way is not None for way in (self.source_ref, self.name, self.extension))
+        if ways != 1:
+            raise ValueError(
+                f"an account match takes exactly one way (source_ref; name; extension, key and value), not {ways}"
+            )
+        return self
+
+    def matches(self, ledger: LedgerRecord) -> bool:
+        """Whether *ledger* is the account this names."""
+        if self.source_ref is not None:
+            return ledger.source_ref == self.source_ref
+        if self.name is not None:
+            return ledger.name == self.name
+        namespace = ledger.extensions.get(self.extension or "")
+        return isinstance(namespace, dict) and namespace.get(self.key) == self.value
+
+
+class PartyControl(_Part):
+    """The account a party kind's balance sits on. If it matches a group (``is_group``), each party is a
+    ledger of its own filed under that group; otherwise the parties' balances post to that one account."""
+
+    party: Literal["customer", "supplier"] = Field(..., description="CUSTOMER or SUPPLIER")
+    account: AccountMatch
+
+
+class ControlFacts(_Part):
+    """How a connector's ERP keeps books, the same for every company it connects to. Static: no I/O.
+
+    * ``parties``: the control account of each party kind, at most one each.
+    * ``built_in``: the accounts the ERP is created with, each exactly as this connector
+      types it, a parent before its children. Written with ``write_record``, each one is
+      matched and never created.
+    * ``opening_difference``: where the ERP puts what an opening-balance set does not
+      cover. ``None``: it keeps no such account.
+
+    An account named by ``source_ref`` is the same in every company only when the ERP
+    creates it, so such a match names a ``built_in`` account.
+    """
+
+    parties: list[PartyControl] = Field(default_factory=list)
+    built_in: list[LedgerRecord] = Field(default_factory=list)
+    opening_difference: AccountMatch | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> ControlFacts:
+        parties = [pc.party for pc in self.parties]
+        doubled = sorted({p for p in parties if parties.count(p) > 1})
+        if doubled:
+            raise ValueError(f"one control account per party kind; {', '.join(doubled)} has more")
+        seen: set[str] = set()
+        for account in self.built_in:
+            if account.source_ref in seen:
+                raise ValueError(f"built_in names {account.source_ref!r} twice")
+            if account.parent is not None and account.parent not in seen:
+                raise ValueError(
+                    f"built_in account {account.source_ref!r} sits under {account.parent!r}, "
+                    "which is not a built_in account listed before it"
+                )
+            seen.add(account.source_ref)
+        matches = [(f"the {pc.party} control", pc.account) for pc in self.parties]
+        if self.opening_difference is not None:
+            matches.append(("the opening difference", self.opening_difference))
+        for what, match in matches:
+            if match.source_ref is not None and match.source_ref not in seen:
+                raise ValueError(f"{what} names {match.source_ref!r}, which is not a built_in account")
+        return self
+
+    def control(self, party: str) -> AccountMatch | None:
+        """The account *party* (CUSTOMER or SUPPLIER) balances sit on; ``None`` when none is stated."""
+        return next((pc.account for pc in self.parties if pc.party == party), None)
+
+    def built_in_account(self, source_ref: str) -> LedgerRecord | None:
+        """The built-in account whose ``source_ref`` is *source_ref*."""
+        return next((a for a in self.built_in if a.source_ref == source_ref), None)
+
+    def built_in_named(self, name: str) -> LedgerRecord | None:
+        """The first built-in account named *name*."""
+        return next((a for a in self.built_in if a.name == name), None)
 
 
 class TaxCodeRecord(_Record):
@@ -453,16 +603,20 @@ __all__ = [
     "SUPPLIER",
     "TAX_CODE",
     "VOUCHER",
+    "AccountMatch",
     "Address",
     "BookRecord",
     "Contact",
+    "ControlFacts",
     "CustomerRecord",
     "ItemLedgers",
     "ItemRecord",
     "LedgerNature",
     "LedgerRecord",
+    "NotTypeable",
     "OpeningBalance",
     "OpeningStock",
+    "PartyControl",
     "PaymentTerms",
     "Posting",
     "RawRecord",

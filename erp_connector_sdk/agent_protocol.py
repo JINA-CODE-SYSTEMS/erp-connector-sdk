@@ -40,6 +40,10 @@ has a command or a reason it needs none:
                                ``next_page_token`` until the read is done.
 ``write_record``               ``write_record`` (1.1). A refusal is a ``WriteResult``,
                                as in-process.
+``typed_record``,              ``type_records`` (1.2), batched: one answer per record,
+``typed_records``              in order, each a typed record or the reason it has none.
+                               A far side older than 1.2 cannot type: the remote
+                               adapter raises ``UnsupportedRecordKind``.
 ``commit_sync_position``       ``commit_sync_position`` (1.1). The far side commits only
                                when this command arrives, never after a fetch on its
                                own.
@@ -49,8 +53,10 @@ bill writing                   ``bill_writer`` (1.1), one ``operation`` per meth
                                :class:`~erp_connector_sdk.bills.BaseBillWriter`.
 ``supports``,                  ``describe_connector`` (1.1): what the far side's
 ``reads_records``,             connector declares (capabilities, record kinds,
-``writes_records``             versions). Before 1.1 the host's record of what an agent
-                               advertised (``host.agent_capabilities``) answers.
+``writes_records``,            versions, and from 1.2 its control facts). Before 1.1 the
+``control_facts``              host's record of what an agent advertised
+                               (``host.agent_capabilities``) answers; a far side older
+                               than 1.2 states no control facts.
 ``resolve_company_context``,   none: each reads a *raw* ERP document, which never
 ``resolve_branch_key``,        leaves the far side. A remote connector hands over
 ``fetch_sample_hunt``          normalised invoices only, and declares no sample hunt.
@@ -73,7 +79,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-PROTOCOL_VERSION = "1.1"
+PROTOCOL_VERSION = "1.2"
 PROTOCOL_MAJOR = 1
 #: The HTTP header a peer states its protocol version in.
 PROTOCOL_HEADER = "X-Agent-Protocol"
@@ -105,6 +111,8 @@ class CommandType(StrEnum):
     INVOICE_STATE = "invoice_state"
     BILL_WRITER = "bill_writer"
     DESCRIBE_CONNECTOR = "describe_connector"
+    # 1.2
+    TYPE_RECORDS = "type_records"
 
 
 #: The commands each protocol version added, so a caller knows what an older peer lacks.
@@ -129,6 +137,7 @@ ADDED_IN: dict[str, tuple[CommandType, ...]] = {
         CommandType.BILL_WRITER,
         CommandType.DESCRIBE_CONNECTOR,
     ),
+    "1.2": (CommandType.TYPE_RECORDS,),
 }
 
 

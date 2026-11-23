@@ -24,7 +24,7 @@ from __future__ import annotations
 import abc
 import inspect
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import datetime
 
 from erp_connector_sdk._compat import (
@@ -65,6 +65,8 @@ from erp_connector_sdk.invoice import NormalisedInvoice
 from erp_connector_sdk.records import (
     REFUSED_UNSUPPORTED_KIND,
     BookRecord,
+    ControlFacts,
+    NotTypeable,
     RawRecord,
     UnsupportedRecordKind,
     WriteKey,
@@ -141,7 +143,7 @@ class BaseERPAdapter(abc.ABC):
     connection's id under it, and a connector that keeps state per connection
     (a sync cursor, a refreshed token) needs it. Use
     :func:`authenticate_connection` to pass it only to a connector that takes it.
-    Before 0.4.0 the keyword was spelled ``tenant_connector_id``; until 0.7.0 a
+    Before 0.4.0 the keyword was spelled ``tenant_connector_id``; until 0.8.0 a
     connector may still declare that spelling and a caller may still pass it, and
     either is translated to the other with a ``DeprecationWarning``.
     """
@@ -167,10 +169,14 @@ class BaseERPAdapter(abc.ABC):
     #: connector reads as whole books, and the kinds it writes. Empty on the base
     #: class and on every connector that only handles sales invoices. Each set is
     #: declared together with its flag (``BOOKS_READ`` / ``BOOKS_WRITE``) and its
-    #: method (:meth:`read_records` / :meth:`write_record`); the conformance gate
-    #: holds the three to each other.
+    #: methods (:meth:`read_records` and :meth:`typed_record` / :meth:`write_record`);
+    #: the conformance gate holds them to each other.
     books_read_kinds: frozenset[str] = frozenset()
     books_write_kinds: frozenset[str] = frozenset()
+    #: The connector's :class:`~erp_connector_sdk.records.ControlFacts`, declared with
+    #: ``BOOKS_READ`` / ``BOOKS_WRITE``. ``None``: it states none. A class attribute,
+    #: so a host reads it without an instance and ``describe_connector`` carries it.
+    books_control_facts: ControlFacts | None = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Let a subclass's ``authenticate`` take the connection id under either spelling.
@@ -272,7 +278,7 @@ class BaseERPAdapter(abc.ABC):
         must never be able to fail an authenticate.
 
         ``tenant_connector_id=`` is the keyword's spelling before 0.4.0, accepted
-        with a ``DeprecationWarning`` until 0.7.0.
+        with a ``DeprecationWarning`` until 0.8.0.
         """
         connection_id = renamed_keyword(CONNECTION_ID, connection_id, OLD_CONNECTION_ID, tenant_connector_id)
         detected = (detected or "").strip()
@@ -526,7 +532,8 @@ class BaseERPAdapter(abc.ABC):
         return False
 
     # ── whole books ───────────────────────────────────────
-    # Reads stay raw, writes take typed records. See ``erp_connector_sdk.records``.
+    # Reads stay raw; typing is its own pure step; writes take typed records.
+    # See ``erp_connector_sdk.records``.
 
     def reads_records(self, kind: str) -> bool:
         """Whether this connector reads *kind* as whole books: the flag AND the declared kind."""
@@ -549,6 +556,42 @@ class BaseERPAdapter(abc.ABC):
         customers" must not look the same to a caller moving a set of books.)
         """
         raise UnsupportedRecordKind(self.connector_type or type(self).__name__, kind, "read")
+
+    def typed_record(self, record: RawRecord) -> BookRecord:
+        """The typed form of *record*, a raw record this connector read.
+
+        Pure: no I/O, and an in-process adapter needs no ``authenticate`` first, so a
+        caller may type a record it stored long after the read. Raises
+        :class:`~erp_connector_sdk.records.NotTypeable` when the record has none (a
+        cancelled transaction, another connector's record, data not in this
+        connector's shape: never a ``KeyError``), and
+        :class:`~erp_connector_sdk.records.UnsupportedRecordKind` for a kind it does
+        not type. The answer's kind is the record's kind.
+
+        The base class types no kind. A connector that declares ``BOOKS_READ``
+        types every kind it reads.
+        """
+        raise UnsupportedRecordKind(self.connector_type or type(self).__name__, record.kind, "type")
+
+    def typed_records(self, records: Iterable[RawRecord]) -> Iterator[BookRecord | NotTypeable]:
+        """Each of *records* typed, in order.
+
+        A record with no typed form is answered by its ``NotTypeable``, yielded, not
+        raised, so one cancelled transaction does not stop the rest.
+        ``UnsupportedRecordKind`` is raised. A remote adapter sends them in batches.
+        """
+        for record in records:
+            try:
+                yield self.typed_record(record)
+            except NotTypeable as exc:
+                yield exc
+
+    def control_facts(self) -> ControlFacts | None:
+        """The connector's control facts (:attr:`books_control_facts`); ``None`` when it states none.
+
+        In process this does no I/O. A remote adapter asks the far side once.
+        """
+        return self.books_control_facts
 
     def write_record(self, record: BookRecord, key: WriteKey) -> WriteResult:
         """Write one typed record into the ERP and answer the id the ERP gave it.
@@ -612,7 +655,7 @@ def authenticate_connection(adapter: Any, credentials: dict, connection: Any) ->
     return adapter.authenticate(credentials)
 
 
-#: The names these two functions had before 0.4.0, kept until 0.7.0 so a host
+#: The names these two functions had before 0.4.0, kept until 0.8.0 so a host
 #: written against the earlier names runs unchanged. They are the same objects.
 accepts_tenant_connector_id = accepts_connection_id
 authenticate_with_tc = authenticate_connection
