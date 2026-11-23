@@ -61,6 +61,12 @@ ADDRESSES: list[tuple[str, str | None, str | None]] = [
     ("fe80::a9fe:a9fe", METADATA, METADATA),
     ("fd99:1:2::a9fe:a9fe", METADATA, METADATA),
     ("fe80::1:a9fe:a9fe", METADATA, METADATA),
+    # Local-use NAT64 may carry the IPv4 address at any RFC 6052 position.
+    ("64:ff9b:1:a9fe:a9:fe00::", METADATA, METADATA),
+    ("64:ff9b:1:a9:fe:a9fe::", METADATA, METADATA),
+    ("64:ff9b:1:0:a9:fea9:fe00:0", METADATA, METADATA),
+    ("64:ff9b:1:a83f:81:1000::", METADATA, METADATA),
+    ("64:ff9b:1:64:64:64c8::", METADATA, METADATA),
     ("fd00:ec2::254%3", METADATA, METADATA),
     ("fd00:ec2::254%eth0", METADATA, METADATA),
     ("::ffff:169.254.169.254", METADATA, METADATA),
@@ -191,6 +197,8 @@ URLS: list[tuple[object, tuple[str, ...] | None, bool, str | None]] = [
     ("erp.example.test", (PUBLIC,), False, "is not an http or https address"),
     ("", (PUBLIC,), False, "is not an http or https address"),
     ("https://user:secret@erp.example.test/", (PUBLIC,), False, "carries a user name or password"),
+    ("http://admin:pw@10.0.0.5", None, True, "carries a user name or password"),
+    ("https://erp.example.test /x", (PUBLIC,), False, "holds a space, a control character or a backslash"),
     ("https://erp.example.test:443@127.0.0.1", (PUBLIC,), False, "carries a user name or password"),
     ("http:///nohost", (PUBLIC,), False, "does not name a host"),
     ("https://", (PUBLIC,), False, "does not name a host"),
@@ -464,3 +472,32 @@ def test_a_peer_that_cannot_be_read_is_refused():
     with pytest.raises(OutboundRefused, match="could not be read from the connection"):
         check_peer(sock, allow_private=True)
     assert sock.fileno() == -1
+
+
+@pytest.mark.parametrize(
+    ("address", "translated"),
+    [
+        ("::ffff:10.0.0.1", True),
+        ("::a00:1", True),
+        ("64:ff9b::a00:1", True),
+        ("64:ff9b:1::a00:1", True),
+        ("2002:a00:1::1", True),
+        (_teredo("10.0.0.5"), True),
+        ("fd12::5", False),
+        ("::1", False),
+        ("10.0.0.1", False),
+        ("2606:4700::1111", False),
+        ("not an address", False),
+    ],
+)
+def test_which_ipv6_addresses_reach_an_ipv4_host_through_a_translator(address, translated):
+    assert outbound.is_ipv4_translated(address) is translated
+
+
+def test_the_module_imports_the_standard_library_only():
+    probe = (
+        "import sys, erp_connector_sdk.outbound\n"
+        "loaded = [m for m in ('requests', 'urllib3', 'httpx', 'pydantic') if m in sys.modules]\n"
+        "assert not loaded, loaded\n"
+    )
+    subprocess.run([sys.executable, "-c", probe], check=True)

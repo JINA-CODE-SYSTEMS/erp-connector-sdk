@@ -13,7 +13,9 @@ number promises is in the README, under *What a version number promises*.
   `check_host` and `check_url` judge a host or an `http`/`https` URL and every address
   a name resolves to, through a resolver the caller may replace (`resolver=`, a
   `Resolver`; the default `resolve` asks `socket.getaddrinfo` at call time);
-  `is_host_name` is the host-name syntax; `check_peer` judges the address a socket
+  `is_host_name` is the host-name syntax; `is_ipv4_translated` says whether an IPv6
+  address reaches an IPv4 host through a translator or a tunnel (for a caller that pins
+  the address it judged); `check_peer` judges the address a socket
   actually reached; `OutboundRefused` (a `ValueError` that survives pickling) is the
   refusal; `METADATA_ADDRESSES` the cloud metadata services. Strict by default; only
   the boolean `True` relaxes it. A name that does not resolve when it is checked is let
@@ -28,7 +30,8 @@ number promises is in the README, under *What a version number promises*.
   local-use NAT64 (`64:ff9b:1::/48`) stay allowed when relaxed only. More metadata
   services are refused in both modes: Scaleway, Tencent Cloud, Azure's WireServer, and
   Oracle Cloud, Akamai (Linode), OpenStack and AWS's resolver over IPv6, and metadata
-  carried in a Teredo, translated, unique-local or link-local IPv6 address. An IP
+  carried in a Teredo, translated, unique-local or link-local IPv6 address, or at any
+  RFC 6052 position of the local-use NAT64 prefix. An IP
   literal is judged as written and one with an IPv6 zone is refused; a host name has no
   underscore, at most one trailing dot, no newline, and a last label that is not all
   digits; port 0, surrounding space and C1 control characters are refused; a URL that

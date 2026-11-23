@@ -71,3 +71,9 @@ name = "The connector SDK imports no web framework and no task queue"
 type = "forbidden"
 source_modules = ["erp_connector_sdk"]
 forbidden_modules = ["django", "rest_framework", "celery", "channels", "redis"]
+
+[[tool.importlinter.contracts]]
+name = "The outbound rules use the standard library only"
+type = "forbidden"
+source_modules = ["erp_connector_sdk.outbound"]
+forbidden_modules = ["requests", "urllib3", "httpx", "pydantic"]

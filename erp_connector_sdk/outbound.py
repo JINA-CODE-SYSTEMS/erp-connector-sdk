@@ -77,6 +77,7 @@ __all__ = [
     "check_peer",
     "check_url",
     "is_host_name",
+    "is_ipv4_translated",
     "resolve",
 ]
 
@@ -150,6 +151,28 @@ _RESERVED = _networks(
     "fec0::/10",  # site-local, deprecated
 )
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
+_TO_IPV4 = _networks(
+    "::/96",  # IPv4-compatible
+    "::ffff:0:0/96",  # IPv4-mapped
+    "::ffff:0:0:0/96",  # IPv4-translated (SIIT)
+    "64:ff9b::/96",  # NAT64
+    "64:ff9b:1::/48",  # local-use NAT64
+    "2001::/32",  # Teredo
+    "2002::/16",  # 6to4
+)
+
+
+def _rfc6052(raw: int, prefix: int) -> ipaddress.IPv4Address:
+    """The IPv4 address an RFC 6052 translated address of *prefix* bits carries (bits 64 to 71 are skipped)."""
+    value, position, taken = 0, prefix, 0
+    while taken < 32:
+        if not 64 <= position < 72:
+            value = (value << 1) | ((raw >> (127 - position)) & 1)
+            taken += 1
+        position += 1
+    return ipaddress.IPv4Address(value)
+
 
 _LABEL = re.compile(r"(?!-)[a-z0-9-]{1,63}(?<!-)")
 _DEFAULT_PORTS = {"https": 443, "http": 80}
@@ -209,7 +232,28 @@ def _carries_metadata(raw: IPAddress, ip: IPAddress) -> bool:
             _in(raw, _RESERVED) or _in(raw, _PRIVATE) or _in(raw, _LINK_LOCAL) or _in(raw, _LOCAL_TRANSLATION)
         ):
             return True
+        if raw in _LOCAL_NAT64 and any(_rfc6052(int(raw), n) in METADATA_ADDRESSES for n in (48, 56, 64, 96)):
+            return True
     return False
+
+
+def is_ipv4_translated(address: str | IPAddress) -> bool:
+    """Whether *address* is an IPv6 address that reaches an IPv4 host through a translator or a tunnel.
+
+    IPv4-compatible, IPv4-mapped and -translated, NAT64 (both prefixes), Teredo and
+    6to4. :func:`address_refusal` judges such an address by the IPv4 address it
+    carries; a caller that must connect to exactly the host it judged (one that pins
+    the address) refuses these instead.
+    """
+    try:
+        ip = _without_zone(ipaddress.ip_address(address))
+    except ValueError:
+        return False
+    return (
+        isinstance(ip, ipaddress.IPv6Address)
+        and _in(ip, _TO_IPV4)
+        and not (_in(ip, _LOOPBACK) or _in(ip, _UNSPECIFIED))  # ::1 and :: are not IPv4-compatible
+    )
 
 
 def address_refusal(address: str | IPAddress, *, allow_private: bool = False) -> str | None:
