@@ -6,7 +6,7 @@ and ``BaseERPAuth`` (the abstract contract concrete connectors implement).
 
 Concrete examples::
 
-    class BCAuth(BaseERPAuth):
+    class BusinessCentralAuth(BaseERPAuth):
         def authenticate(self, credentials):
             token = azure_ad_client_credentials(credentials)
             return AuthSession(access_token=token["access_token"], ...)

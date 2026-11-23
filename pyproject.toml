@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "erp-connector-sdk"
-version = "0.7.0"
+version = "0.7.1"
 description = "The contract an ERP connector is built on: the normalised invoice, the adapter and normaliser bases, the manifest, the conformance gate and a toolkit for reaching an ERP."
 readme = "README.md"
 license = "MIT"

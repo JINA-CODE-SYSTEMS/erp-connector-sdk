@@ -8,11 +8,20 @@ Rather than many hand-written functions, each normaliser subclasses
 
 Usage::
 
-    from connectors.business_central.normaliser import BusinessCentralNormaliser
+    from erp_connector_sdk.normaliser import BaseNormaliser
 
-    raw = {...}   # raw JSON from BC API
-    normalised = BusinessCentralNormaliser().normalise(raw)
-    # → NormalisedInvoice
+    class AcmeNormaliser(BaseNormaliser):
+        CONNECTOR_CODE = "acme"
+        FIELD_MAP = {
+            "erp_document_id": "id",
+            "header": {"number": "number", "issue_date": "date"},
+            "lines_path": "lines",
+            "line": {"description": "text", "amount": "amount"},
+        }
+
+    raw = {"id": "7", "number": "A-7", "date": "2026-06-01", "lines": [{"text": "Hours", "amount": "10.00"}]}
+    normalised = AcmeNormaliser().normalise(raw)
+    # → NormalisedInvoice: header {"number": "A-7", ...}, one line
 
 Every ERP normaliser subclasses ``BaseNormaliser``, so it is part of the
 connector contract.

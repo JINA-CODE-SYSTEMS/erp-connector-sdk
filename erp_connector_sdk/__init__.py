@@ -36,9 +36,9 @@ for. This package is everything it may depend on:
   the address: ``check_url``, ``check_host``, ``check_peer`` and ``address_refusal``.
 
 THE BOUNDARY. This package imports no web framework and no task queue, directly
-or through a chain, and nothing from whatever product hosts it. The import
-contract in ``pyproject.toml`` holds the first half and ``tests/test_boundary.py``
-proves the runtime half in a fresh interpreter. A fact only a host knows (a
+or through a chain, and nothing from whatever product hosts it. An import
+contract holds the first half and the SDK's own tests prove the runtime half in
+a fresh interpreter. A fact only a host knows (a
 database row, a setting) reaches this package through an argument or a port the
 host installs, never through an import here.
 """

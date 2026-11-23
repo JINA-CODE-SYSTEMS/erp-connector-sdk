@@ -631,6 +631,10 @@ class RemoteBillWriter(BaseBillWriter):
 class HttpsCommander:
     """Posts one command to ``<base_url>/v1/commands`` and returns the far side's answer.
 
+    The body is a :class:`~erp_connector_sdk.wire.CommandRequest` as JSON, and the
+    answer it expects is a :class:`~erp_connector_sdk.wire.CommandResult` as JSON
+    (:mod:`erp_connector_sdk.serve` says how a far side answers). Status 401 or 403
+    is read as a refused credential, 502 to 504 as a far side that is not there.
     It states :data:`~erp_connector_sdk.agent_protocol.PROTOCOL_VERSION` in
     ``X-Agent-Protocol`` and presents *token* as a bearer credential. *verify* is
     ``True`` (the system's trust store), a path to a CA bundle (a client's own

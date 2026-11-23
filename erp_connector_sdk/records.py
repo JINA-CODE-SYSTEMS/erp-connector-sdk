@@ -40,8 +40,8 @@ By the other record's ``source_ref``. A voucher's ``party``, an item's
 ``default_tax_code``, a ledger's ``parent`` and every ``ledger`` on a posting
 hold the ``source_ref`` of a record of the kind the field says. The connector
 writing a record resolves the reference to its own ERP's id; when the record it
-points at is not there yet it refuses with :meth:`WriteResult.missing`, naming
-it. The contract does not order writes. The caller does.
+points at is not there yet it refuses with :meth:`WriteResult.missing_dependency`,
+naming it. The contract does not order writes. The caller does.
 
 How an ERP keeps its books
 --------------------------
@@ -61,12 +61,12 @@ reference must return the existing id rather than create a second record
 (``created=False``). One that cannot declares ``BOOKS_NO_LOOKUP``, and the caller
 then owns de-duplication.
 
-No tax-jurisdiction vocabulary
-------------------------------
+No country's tax vocabulary
+---------------------------
 A tax registration is a ``(scheme, value)`` pair as the ERP holds it; a tax
 code's kind is the ERP's own word for it. Nothing here names a country, a tax
 regime or an invoicing network: the shapes serve any product built on the
-connectors. ``tests/test_records.py`` holds that.
+connectors. The SDK's own tests hold that.
 
 VERSION 0. The shapes are being settled against two real ERPs. A field
 found missing there is added; ``extensions`` carries it until then.

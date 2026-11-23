@@ -7,7 +7,8 @@
   one, listed in ``tests/made_up_values.py``;
 * the connection id is ``connection_id``, and the old keyword still works, with
   a deprecation warning, in both pairings of an old and a new connector and host;
-* the README's example connector passes the conformance gate;
+* the README's example connector passes the conformance gate, and every code
+  block a reader would copy from the README runs in a test;
 * the repository is still private.
 
 The words these checks look for are spelled here so that this file does not
@@ -553,47 +554,33 @@ def test_a_connection_s_id_is_read_only_when_the_adapter_takes_it():
     assert seen == [("none", {"k": 1}), ("none", {"k": 2}), ("new", "42"), ("old", "42")]
 
 
-_PLAINBOOKS_API = r"""
-import json, pathlib, requests
-_fixtures = pathlib.Path("plainbooks/tests/fixtures/api_v1")
-_final = json.loads((_fixtures / "normalise" / "final_invoice.json").read_text())
-
-
-class _Answer:
-    ok = True
-    status_code = 200
-
-    def __init__(self, body):
-        self._body = body
-
-    def json(self):
-        return self._body
-
-    def raise_for_status(self):
-        return None
-
-
-def _get(self, url, params=None, **kwargs):
-    # Plainbooks' API, answered from the README's own fixtures: one final invoice, one draft, one cancelled.
-    assert url.startswith("https://api.plainbooks.example/"), url
-    if url.endswith("/invoices"):
-        return _Answer({"invoices": [_final, {**_final, "id": "inv-1002", "status": "draft"},
-                                     {**_final, "id": "inv-1003", "status": "cancelled"}]})
-    raise AssertionError(url)
-
-
-requests.Session.get = _get
-"""
-
-
-def test_readme_host_walkthrough_runs(tmp_path):
-    """The README's host walkthrough, run as written: discover, register, authenticate, poll, filter, commit."""
+def _readme_tree(tmp_path: Path) -> dict[str, str]:
+    """Write every README file block where the README lays it out; answer the run blocks."""
     files, runs = _readme_blocks()
-    assert "host" in runs, "the README shows a host polling a connector"
     for name, body in files.items():
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(body, encoding="utf-8")
+    return runs
+
+
+def _run_readme(tmp_path: Path, source: str) -> list[str]:
+    """Run *source* as a reader would, from the directory holding the README's files; answer its output lines."""
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), str(REPO_ROOT)])}
+    run = subprocess.run(  # noqa: S603 — our own interpreter, the README's own snippet
+        [sys.executable, "-c", source], cwd=tmp_path, env=env, capture_output=True, text=True, check=False, timeout=120
+    )
+    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
+    return run.stdout.splitlines()
+
+
+def test_readme_host_walkthrough_runs(tmp_path):
+    """The README's host walkthrough, run as written: discover, register, authenticate, poll, filter, commit.
+
+    Plainbooks' API is answered by the README's own stand-in, imported first as the README says.
+    """
+    runs = _readme_tree(tmp_path)
+    assert "host" in runs, "the README shows a host polling a connector"
     walkthrough = runs["host"]
     for step in (
         'entry_points(group="erp_connectors")',
@@ -605,15 +592,126 @@ def test_readme_host_walkthrough_runs(tmp_path):
         "commit_sync_position()",
     ):
         assert step in walkthrough, step
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tmp_path), str(REPO_ROOT)])}
-    run = subprocess.run(  # noqa: S603 — our own interpreter, the README's own snippet
-        [sys.executable, "-c", _PLAINBOOKS_API + walkthrough],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
     # Plainbooks has no cancel state, so its cancelled invoice is simply not final.
-    assert run.stdout.splitlines() == ["hand on PB-1001", "not final yet inv-1002", "not final yet inv-1003"]
+    assert _run_readme(tmp_path, "import plainbooks_offline\n" + walkthrough) == [
+        "hand on PB-1001",
+        "not final yet inv-1002",
+        "not final yet inv-1003",
+    ]
+
+
+def test_readme_entry_point_names_the_manifest(tmp_path):
+    """The README's ``pyproject.toml`` publishes the README's manifest under the group the host walkthrough reads."""
+    import tomllib
+
+    _readme_tree(tmp_path)
+    project = tomllib.loads((tmp_path / "pyproject.toml").read_text(encoding="utf-8"))
+    (target,) = project["project"]["entry-points"]["erp_connectors"].values()
+    module, attribute = target.split(":")
+    probe = f"import {module} as m; x = m.{attribute}; print(type(x).__name__, x.code)"
+    assert _run_readme(tmp_path, probe) == ["ConnectorManifest plainbooks"]
+
+
+def test_readme_books_example_runs(tmp_path):
+    """Typing stored records and reading control facts, as the README shows, with no session and no ERP."""
+    runs = _readme_tree(tmp_path)
+    assert _run_readme(tmp_path, runs["books"]) == [
+        "typed: customer cus-1 Example Customer Ltd",
+        "not typed: cus-2 it is archived in Plainbooks",
+        "refused: it is archived in Plainbooks",
+        "customers' balances sit on 1200",
+        "built in: ['Receivables', 'Opening balance difference']",
+        "opening difference goes to 3999",
+    ]
+    # And the whole-books connector passes every check of the gate, the books checks included.
+    gate = runs["gate"].replace(
+        "registry.register(MANIFEST)",
+        'from dataclasses import replace\nregistry.register(replace(MANIFEST, adapter="plainbooks.books.PlainbooksBooksAdapter"))',
+    )
+    assert gate != runs["gate"]
+    lines = _run_readme(tmp_path, gate)
+    from erp_connector_sdk.conformance.gate import ALL_CHECK_IDS
+
+    assert len(lines) == len(ALL_CHECK_IDS) and all(line.startswith("pass ") for line in lines), lines
+
+
+def test_readme_remote_example_runs(tmp_path):
+    """Both halves of the wire, as the README shows them: HttpsCommander to a CommandAnswerer, in one process."""
+    runs = _readme_tree(tmp_path)
+    for name in (
+        "HttpsCommander(",
+        "CommandAnswerer(",
+        "register_remote_connectors(",
+        "typed_records(",
+        "control_facts()",
+    ):
+        assert name in runs["remote"], name
+    assert _run_readme(tmp_path, runs["remote"]) == [
+        "health: healthy",
+        "inv-1001 hand on",
+        "inv-1002 not final yet",
+        "inv-1003 not final yet",
+        "typed: cus-1 Example Customer Ltd",
+        "not typed: cus-2 it is archived in Plainbooks",
+        "customers' balances sit on 1200",
+    ]
+
+
+def test_readme_outbound_example_runs(tmp_path):
+    """The README's outbound checks answer what it says they answer, in both modes."""
+    runs = _readme_tree(tmp_path)
+    assert _run_readme(tmp_path, runs["outbound"]) == [
+        "refused: plainbooks: the server address refused: resolves to a private address",
+        "allowed on the customer's machine",
+        "169.254.169.254 is a cloud metadata address",
+        "refused: plainbooks: the address connected to refused: is a loopback address",
+    ]
+
+
+def test_readme_ports_example_runs(tmp_path):
+    """Installing a port, as the README shows it, and what a connector then reads."""
+    runs = _readme_tree(tmp_path)
+    assert _run_readme(tmp_path, runs["ports"]) == [
+        "page size: 50",
+        "timeout: 30",
+        "metric: token_refreshed {'connection': 'connection-1'}",
+    ]
+
+
+#: The ports only one kind of host needs. The README's table and each one's docstring say so.
+_PLATFORM_SPECIFIC_PORTS = (
+    "install_agent_advertiser",
+    "install_self_delivery_judge",
+    "install_declaration_reader",
+    "install_tax_rate_source",
+)
+
+
+def test_readme_lists_every_port():
+    """Every port a host can install has a row in the README, and the optional ones are marked in both places."""
+    from erp_connector_sdk import host
+    from erp_connector_sdk.toolkit import rate_limiter
+
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    rows = dict(re.findall(r"^\| `(install_[a-z_]+)` \| (.+?) \|", readme, re.MULTILINE))
+    ports = {name for name in host.__all__ if name.startswith("install_")}
+    assert ports == set(rows), (
+        f"missing from the README: {sorted(ports - set(rows))}; not ports: {sorted(set(rows) - ports)}"
+    )
+    for name in ("install_store_provider", "install_rpm_resolver"):
+        assert name in rate_limiter.__all__ and f"`{name}`" in readme, name
+    for name, use in rows.items():
+        marked = use.startswith("*optional, platform-specific*")
+        assert marked == (name in _PLATFORM_SPECIFIC_PORTS), name
+        documented = "Optional and platform-specific" in (getattr(host, name).__doc__ or "")
+        assert documented == (name in _PLATFORM_SPECIFIC_PORTS), name
+
+
+def test_every_readme_code_block_runs():
+    """Code a reader would copy is a file the tests write or a snippet they run; only shell lines are left out."""
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    fences = re.findall(r"(<!-- (?:file|run): [^ ]+ -->\n)?```([a-z]*)\n", readme)
+    opening = fences[::2]  # every other fence closes a block
+    untested = [language for marker, language in opening if not marker and language not in ("", "sh")]
+    assert not untested, f"README code blocks no test runs: {untested}"
+    assert sum(1 for marker, _ in opening if marker) >= 15

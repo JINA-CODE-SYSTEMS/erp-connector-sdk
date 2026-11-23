@@ -9,7 +9,7 @@ Usage::
 
     from erp_connector_sdk.toolkit.http import secure_session, secure_httpx_post
 
-    # requests-based (BC client, etc.)
+    # requests-based (most REST clients)
     session = secure_session()
     resp = session.get("https://api.example.com/data")
 
@@ -63,7 +63,7 @@ def secure_session() -> requests.Session:
 def secure_urllib_context() -> ssl.SSLContext:
     """TLS 1.2+ ``ssl.SSLContext`` for the same TLS policy as
     :func:`secure_session`, for stdlib ``urllib`` callers that keep a bespoke
-    retry/observability loop (e.g. the Zoho client). Pass to
+    retry/observability loop. Pass to
     ``urllib.request.urlopen(req, context=...)`` so those paths get the shared
     TLS floor + cert verification instead of the interpreter default.
     """

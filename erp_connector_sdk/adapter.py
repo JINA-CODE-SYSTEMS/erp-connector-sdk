@@ -4,8 +4,8 @@ Base ERP adapter — the abstract class every connector extends.
 The contract covers authentication, health checks, invoice extraction,
 metadata discovery, write-back and normalisation.
 
-Concrete connectors (e.g. ``OdooAdapter``, ``BCAdapter``) subclass this
-and implement every abstract method.  Optional capabilities (write-back)
+A connector's adapter (one for Odoo, one for Business Central, ...) subclasses
+this and implements every abstract method.  Optional capabilities (write-back)
 have default no-op implementations that return ``False`` — connectors
 only override them if they declare the capability.
 
@@ -132,11 +132,21 @@ class BaseERPAdapter(abc.ABC):
 
     * ``detect_version()`` — the version the source system itself reports.
       Returns ``None`` when the connector has no server-side version surface,
-      which is honest and distinguishable from "detected nothing". A mapping
-      template keyed on (system, version, jurisdiction) cannot be selected
-      without it.
+      which is honest and distinguishable from "detected nothing". A host's
+      mapping chosen by source system and version cannot be chosen without it.
     * ``is_supported_version(detected)`` — whether a detected string falls
       within ``supported_versions``. Warn, never block.
+
+    Whole books (see :mod:`erp_connector_sdk.records`), each set with its flag:
+
+    * ``books_read_kinds`` — the record kinds :meth:`read_records` reads and
+      :meth:`typed_record` types, declared with ``BOOKS_READ``;
+    * ``books_write_kinds`` — the kinds :meth:`write_record` writes, declared with
+      ``BOOKS_WRITE``;
+    * ``books_control_facts`` — a :class:`~erp_connector_sdk.records.ControlFacts`,
+      set exactly when either flag is declared.
+
+    The conformance gate holds each flag, its methods and its set to each other.
 
     The connection id. ``authenticate`` may declare a ``connection_id`` keyword;
     a host that knows which stored connection it is authenticating passes the
@@ -206,9 +216,9 @@ class BaseERPAdapter(abc.ABC):
     def detect_version(self) -> str | None:
         """The source system's OWN reported version, or ``None``.
 
-        A mapping template keyed on ``(source system, version, jurisdiction)``
-        cannot be selected without this: if a connector never detects, the
-        version dimension of that key collapses to a single blank bucket.
+        A host's mapping chosen by source system and version cannot be chosen
+        without this: if a connector never detects, the version part of that
+        choice collapses to a single blank bucket.
 
         **Non-abstract deliberately.** Making it abstract would break every
         existing adapter at import time. ``None`` means "this connector does
@@ -216,7 +226,7 @@ class BaseERPAdapter(abc.ABC):
         "detected nothing".
 
         **Return only what the SERVER reports.** Several connectors pin an API
-        version client-side (QBO's ``minorversion=70``, Oracle's ``latest``).
+        version client-side (QuickBooks Online's ``minorversion=70``, Oracle's ``latest``).
         Returning a pinned constant from here would be a detection that detects
         nothing — it would report the connector's own configuration back and
         read, wherever the host keeps it, exactly like a real probe result.
@@ -427,14 +437,13 @@ class BaseERPAdapter(abc.ABC):
     ) -> list[FieldMetadata]:
         """List custom / extension fields on *entity*.
 
-        The discovery half of declaring jurisdiction flags through ERP custom
-        fields:
+        The custom fields a host may map, the discovery half of reading values a
+        business keeps in its ERP's custom fields:
 
         - Filter by **prefix / metadata**, the same universe the normaliser
           sweeps and the client fetch widens to (Odoo ``x_``/``l10n_`` via
           ``fields_get``; SAP B1 ``U_`` UDFs via ``$metadata``; BC extension
-          properties via ``$metadata``) — never a hard-coded jurisdiction field
-          name.
+          properties via ``$metadata``) — never a hard-coded field name.
         - Each returned ``FieldMetadata.field_name`` MUST equal the raw key the
           normaliser will see, so a discovered field is actually mappable.
         - Returning ``[]`` is allowed-but-degraded (a connector with no
@@ -447,7 +456,7 @@ class BaseERPAdapter(abc.ABC):
 
     @abc.abstractmethod
     def sample_invoices(self, count: int = 20) -> list[NormalisedInvoice]:
-        """Fetch a sample of recent invoices for onboarding profiling."""
+        """Fetch a sample of recent invoices, for a host to look at before going live."""
 
     def fetch_sample_hunt(self, scenario: str, *, limit: int) -> list[dict]:
         """Up to *limit* RAW documents of one declared case, asked for directly.

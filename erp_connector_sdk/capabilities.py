@@ -3,6 +3,23 @@
 A flag is a promise about the connector's own code, checked by the conformance
 gate: declaring one without the method that backs it fails the gate. Flags are
 plain strings so a declaration needs nothing but this module.
+
+* ``FETCH``, ``NORMALISE``: reads documents and normalises them.
+* ``POLL``, ``EVENT``: learns of new documents by polling, or from its ERP's webhooks.
+* ``STATUS_WB``, ``ERROR_WB``: writes a status, or an error, back to the ERP
+  (overrides ``write_status`` / ``write_error``).
+* ``DISCOVERY``: says what the ERP holds, custom fields included.
+* ``MC``: says which company of several in one ERP instance issued a document
+  (``resolve_company_context``).
+* ``BRANCH_KEY``: says which branch of one company issued it (``resolve_branch_key``).
+* ``SELLER_ADDR_PER_INVOICE``: emits each invoice's own issuing address.
+* ``MANUAL_PULL``: lists recent documents for a person to pick from.
+* ``FETCH_BY_REFERENCE``: looks one document up by its number or record id.
+* ``INBOUND_WRITE``: writes received bills into its ERP instead of reading invoices.
+* ``BOOKS_READ``, ``BOOKS_WRITE``: reads, or writes, whole books
+  (:mod:`erp_connector_sdk.records`), with ``books_read_kinds`` /
+  ``books_write_kinds`` and ``books_control_facts`` on the adapter.
+* ``BOOKS_NO_LOOKUP``: writes books but cannot find a record it already wrote.
 """
 
 from __future__ import annotations

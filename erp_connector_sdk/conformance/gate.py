@@ -84,8 +84,21 @@ def _nothing_graduated() -> Mapping[str, frozenset[str]]:
 class GateHost:
     """What a host tells the gate: the registry to check, and the facts only it knows.
 
-    The three facts are callables, not values, because the gate asks on every
-    call: a connector registered (or graduated) later is seen.
+    * *registry*: the connectors to check. The only one a connector author needs.
+    * *inbound_writer_codes*: the codes the host can write a received bill into;
+      an inbound-only connector passes the baseline only when its code is here.
+    * *graduated*: per connector code, the adoption checks it has graduated; a
+      regression on one of those fails.
+    * *platform_evidence*: the host's own load-test evidence file. ``None``: the
+      host-level check reads ``unproven``, never ``met``.
+    * *fixtures*: the fixture library to read; by default one over *registry*,
+      which finds each connector's ``tests/fixtures/`` beside its adapter.
+    * *readiness_files*: where the host keeps one connector's production-readiness
+      evidence; by default beside the connector's adapter.
+
+    The facts are callables, not values, because the gate asks on every call: a
+    connector registered (or graduated) later is seen. Left out, each reads as
+    the cautious answer.
     """
 
     #: The registry whose connectors are checked.

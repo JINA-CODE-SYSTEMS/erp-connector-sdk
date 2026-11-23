@@ -18,9 +18,9 @@ Shape
 -----
 A manifest holds three kinds of field:
 
-* **identity** — ``code`` and ``kind`` (``erp`` for an ERP source held to the
-  full Connector Development Standard, ``transport`` for a raw inbound channel
-  such as a webhook or a file drop);
+* **identity** — ``code`` and ``kind`` (``erp`` for an ERP source held to
+  every check of the conformance gate, ``transport`` for a raw inbound channel
+  such as a webhook or a file drop, held to its baseline only);
 * **catalogue fields** — plain values describing the connector to people
   (``name``, ``vendor``, ``api_strategy``…);
 * **slots** — *lazy dotted paths* to the connector's own code that implements
@@ -46,8 +46,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-#: ``kind`` values. An ``erp`` connector is an ERP source held to the full
-#: Connector Development Standard; a ``transport`` is a raw inbound channel
+#: ``kind`` values. An ``erp`` connector is an ERP source held to every check
+#: of the conformance gate; a ``transport`` is a raw inbound channel
 #: (webhook, SFTP drop, CSV upload, the on-prem agent relay) that gets the
 #: conformance baseline only.
 ERP = "erp"

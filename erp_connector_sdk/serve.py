@@ -13,6 +13,30 @@ Two things it keeps between commands:
   caller, dropped once unused for ``page_ttl`` seconds or once the read ends;
 * nothing else. In particular it never calls ``commit_sync_position`` on its
   own: only the ``commit_sync_position`` command does.
+
+Serving :class:`~erp_connector_sdk.remote.HttpsCommander`
+-----------------------------------------------------------
+The commander posts to ``<base URL>/v1/commands``. A far side's handler for that
+address, in whatever web framework it uses:
+
+1. refuses a bearer token it did not issue with status 401 (the commander raises
+   ``AgentCommandFailed`` with the code ``unauthorised``), and a protocol it
+   cannot speak (the header :data:`~erp_connector_sdk.agent_protocol.PROTOCOL_HEADER`,
+   judged by :func:`~erp_connector_sdk.agent_protocol.is_compatible`);
+2. reads the body with ``wire.CommandRequest.model_validate``;
+3. finds the authenticated adapter the payload names, by
+   :data:`~erp_connector_sdk.agent_protocol.CONNECTOR_FIELD` and
+   :data:`~erp_connector_sdk.agent_protocol.CONNECTION_FIELD`, with credentials it
+   keeps itself: none cross the wire;
+4. answers status 200 with ``wire.dump(answerer.answer(adapter, request.command_type,
+   request.payload, caller=...))``, whatever the command's own outcome: a failure
+   travels inside the result.
+
+``describe_connector`` with an empty connector asks what the far side runs. One
+connector: :meth:`CommandAnswerer.answer` describes it. Several: the handler
+answers ``wire.CommandResult.succeeded(wire.dump(wire.DescribeResponse(connectors=[
+describe_adapter(code, adapter_class), ...])))``. The README's *A connector that
+runs somewhere else* runs both halves in one process.
 """
 
 from __future__ import annotations
@@ -147,7 +171,10 @@ class _OpenRead:
 class CommandAnswerer:
     """Answers commands for one far side. Thread-safe; one instance serves every connection.
 
-    *clock* is ``time.monotonic`` unless a test hands its own.
+    Keep one for the whole far side, not one per request: a paged ``read_records``
+    continues on the instance that opened it. *page_ttl* is how long an unused page
+    position is kept, in seconds. *clock* is ``time.monotonic`` unless a test hands
+    its own. The module docstring says how a web handler uses it.
     """
 
     def __init__(self, *, page_ttl: float = DEFAULT_PAGE_TTL, clock: Callable[[], float] = time.monotonic) -> None:

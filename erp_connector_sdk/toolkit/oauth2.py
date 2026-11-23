@@ -7,8 +7,8 @@ OAuth2 connector (Exact Online, Teamleader Focus, FreshBooks, ...) configures
 it instead of reimplementing token exchange.
 
 Connectors whose auth predates this helper (Xero with its lock-guarded
-refresh, QBO with its single-flight rotation, Business Central's client
-credentials) may keep their own hardened modules; nothing here requires them
+refresh, QuickBooks Online with its single-flight rotation, Business Central's
+client credentials) may keep their own hardened modules; nothing here requires them
 to move.
 
 Two grants, selected by :class:`OAuth2ProviderConfig.grant_type`:
@@ -17,8 +17,8 @@ Two grants, selected by :class:`OAuth2ProviderConfig.grant_type`:
   (Exact Online, Teamleader Focus, FreshBooks). A provider whose refresh
   token TTL is unusually short (Exact Online's access token is ~10 minutes)
   overrides proactive refresh via ``proactive_refresh_buffer_seconds``.
-* ``"client_credentials"`` — service-to-service, no refresh_token (mirrors
-  ``BCAuth``); ``refresh_token()`` raises, forcing callers through
+* ``"client_credentials"`` — service-to-service, no refresh_token (as a
+  Business Central connector authenticates); ``refresh_token()`` raises, forcing callers through
   ``ensure_valid_session(session, credentials)``'s re-authenticate fallback.
 """
 

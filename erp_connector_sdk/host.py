@@ -7,8 +7,16 @@ at all on the edge agent or in a test.
 
 A port is a module-level callable with a do-nothing default. The host installs
 its own from wherever it starts up; a connector calls the port and never knows
-which it got. It is the pattern ``jurisdictions.ports`` uses in the other
-direction, for facts a host supplies.
+which it got.
+
+Which ports a host installs is its own choice: each default works with no host,
+so a script or a test installs none, and a web application with several
+workers installs the shared ones (the cache, the cursor store, the lock, where
+refreshed credentials are kept). Four are optional and platform-specific, needed
+only by a host that does what their docstrings name:
+:func:`install_agent_advertiser`, :func:`install_self_delivery_judge`,
+:func:`install_declaration_reader` and :func:`install_tax_rate_source`. The
+README's table *What a host installs* has one line on each port.
 
 Rules for a port:
 

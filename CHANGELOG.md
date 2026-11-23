@@ -3,6 +3,35 @@
 Every release is a tag, `v<version>`, and a tag is never moved. What a version
 number promises is in the README, under *What a version number promises*.
 
+## 0.7.1
+
+What a developer who never saw the code sees, reviewed again for 0.7.0. Nothing is
+added, removed or renamed; the README and the docstrings change.
+
+- The README's examples all run, and the tests run each one as written:
+  the connector, its manifest and the `pyproject.toml` entry point that publishes it,
+  the gate, a whole-books subclass that reads and types customers and states its
+  control facts, a stand-in for the made-up ERP's API so the walkthroughs run
+  offline, the host walkthrough, both halves of a remote connector in one process
+  (`HttpsCommander` posting to a `CommandAnswerer`), the outbound checks in both modes,
+  and installing a port. A test fails on a README code block no test runs.
+- New README sections: *Whole books: reading, typing and control facts*, *Calling an
+  address someone else chose* and *What a host installs*, a table of every port with
+  one line on what a host uses it for; the four optional, platform-specific ports are
+  marked there as in their docstrings. The contract section lists every capability
+  flag and names `books_read_kinds`, `books_write_kinds` and `books_control_facts`.
+- The names on their way out: the README says which uses do not warn (the two
+  function aliases, the attribute, and a connector that declares the old keyword
+  called through `authenticate_connection`), so a host searches for them before 0.8.
+- Docstrings: `serve` says how a web handler answers `HttpsCommander` (the address,
+  the body, the status codes, `describe_connector` for several connectors);
+  `HttpsCommander` says what it sends and expects; `GateHost` names each of its
+  fields; `capabilities` lists every flag; `BaseERPAdapter` names its whole-books
+  attributes; `records` names `WriteResult.missing_dependency`, which it called
+  `missing`; the normaliser's example no longer imports a connector that is not
+  here; `host` no longer names a module of another package. ERP abbreviations a
+  reader cannot know are spelled out.
+
 ## 0.7.0
 
 ### Added

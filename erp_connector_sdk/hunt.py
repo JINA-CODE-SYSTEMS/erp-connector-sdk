@@ -4,8 +4,8 @@ When a host asks for a sample of an ERP's documents (to see, before going live,
 what kinds of document the ERP holds), it chooses which cases to look for. Each
 connector declares, in its own package, which declared cases its ERP can be
 asked for directly and which it cannot fetch at all (hung on the adapter class
-as ``sample_hunt``). The planner reads that declaration and never the other way
-round, so no planner code names a connector.
+as ``sample_hunt``). The host's sample planner reads that declaration and never
+the other way round, so no planner code names a connector.
 
 A LEAF MODULE ON PURPOSE. Adapter modules import this at class-definition time,
 and adapters load early. Whatever a host's planner imports must not be dragged
