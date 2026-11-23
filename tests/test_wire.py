@@ -288,6 +288,9 @@ def test_a_description_from_before_1_2_has_no_control_facts():
     # A newer far side's facts this SDK cannot read are kept as they came: a description never fails on them.
     newer = {**older, "control_facts": {"parties": [{"party": "employee"}], "budget_lines": []}}
     assert ConnectorDescription.model_validate(newer).control_facts == newer["control_facts"]
+    # Not even a JSON object: still kept, never a failed description.
+    for shape in ([{"party": "customer"}], "debtors", 7):
+        assert ConnectorDescription.model_validate({**older, "control_facts": shape}).control_facts == shape
 
 
 def test_type_records_answers_each_record_in_order():
@@ -299,6 +302,7 @@ def test_type_records_answers_each_record_in_order():
     assert [(o.kind, o.erp_id) for o in results] == [(r.kind, r.erp_id) for r in raws]
     assert results[0].record == CustomerRecord(source_ref="c-1", name="Northwind Traders")
     assert results[1].record is None and results[1].not_typeable == "it is archived"
+    assert results[1].label == "ledgerly", "the connector's own label, so the message reads as in process"
     assert results[2].record == adapter.typed_record(raws[2])
 
 

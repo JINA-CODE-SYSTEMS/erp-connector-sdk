@@ -444,7 +444,9 @@ class RemoteAdapter(BaseERPAdapter):
         """*records* typed by the far side's connector, :attr:`type_batch` to a command, in order.
 
         A far side older than 1.2 cannot type: ``UnsupportedRecordKind`` is raised, and
-        nothing is typed here instead.
+        nothing is typed here instead. A ``NotTypeable`` carries the far side's kind, id,
+        reason and label, so its message reads as in process; it is this SDK's class, not
+        a connector's subclass. An answer this SDK cannot read raises ``AgentDispatchError``.
         """
         batch = max(1, min(self.type_batch, MAX_TYPE_RECORDS))  # no command carries more than a far side takes
         chunk: list[RawRecord] = []
@@ -469,24 +471,30 @@ class RemoteAdapter(BaseERPAdapter):
                 refused.args = (f"{refused} (the far side is older than protocol 1.2)",)
                 raise refused from exc
             raise
-        results = TypeRecordsResponse.model_validate(data).results
+        try:
+            results = TypeRecordsResponse.model_validate(data).results
+        except ValidationError as exc:
+            # A record typed as another kind, an outcome both typed and not, a typed shape a newer SDK
+            # added a field to: the documented error, never pydantic's.
+            raise AgentDispatchError(
+                f"{self._remote_connector_type}'s type_records answer is not readable by this SDK: {exc}"
+            ) from exc
         if len(results) != len(chunk) or any(
             (outcome.kind, outcome.erp_id) != (raw.kind, raw.erp_id)
             for outcome, raw in zip(results, chunk, strict=True)
         ):
             raise AgentDispatchError("type_records answered for records it was not asked about")
-        label = self._label() if any(outcome.record is None for outcome in results) else ""
         typed: list[BookRecord | NotTypeable] = []
         for raw, outcome in zip(chunk, results, strict=True):
             if outcome.record is not None:
                 typed.append(outcome.record)
             else:
-                # Built from the caller's own raw record: only the reason came over the wire.
-                typed.append(NotTypeable(raw, outcome.not_typeable or "", label=label))
+                # Built from the caller's own raw record: only the reason and the label came over the wire.
+                typed.append(NotTypeable(raw, outcome.not_typeable or "", label=outcome.label or self._label()))
         return typed
 
     def _label(self) -> str:
-        """The far side's name for its connector, as a ``NotTypeable`` message names it."""
+        """The far side's name for its connector, for an outcome that came without the connector's label."""
         described = self.describe()
         return (described.name if described is not None else "") or self._remote_connector_type
 

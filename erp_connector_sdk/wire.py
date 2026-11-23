@@ -143,9 +143,9 @@ class ConnectorDescription(_Envelope):
     requires_credentials: bool = True
     bill_writer: BillWriterDescription | None = None
     #: The connector's :class:`~erp_connector_sdk.records.ControlFacts` as JSON (1.2); ``None`` when it
-    #: states none or the far side is older. Kept as JSON here and read only when a caller asks
-    #: (``RemoteAdapter.control_facts``), so facts this SDK cannot read never break a description.
-    control_facts: dict[str, Any] | None = None
+    #: states none or the far side is older. Kept as JSON of any shape here and read only when a caller
+    #: asks (``RemoteAdapter.control_facts``), so facts this SDK cannot read never break a description.
+    control_facts: Any = None
 
 
 class DescribeRequest(_Envelope):
@@ -238,6 +238,9 @@ class TypedOutcome(_Envelope):
     record: TypedRecord | None = None
     #: The connector's reason, in words a person reads, when the record has no typed form.
     not_typeable: str | None = None
+    #: How the connector names itself in that ``NotTypeable``'s message, so the message reads the same
+    #: here as in process. Empty from a far side that does not send it.
+    label: str = ""
 
     @model_validator(mode="after")
     def _one_answer(self) -> TypedOutcome:

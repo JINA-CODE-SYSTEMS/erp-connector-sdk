@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 from erp_connector_sdk import host
 from erp_connector_sdk.adapter import PollSkipped, authenticate_connection
@@ -38,6 +39,7 @@ from erp_connector_sdk.manifest import ConnectorManifest
 from erp_connector_sdk.records import (
     REFUSED_MISSING_DEPENDENCY,
     REFUSED_UNSUPPORTED_KIND,
+    ControlFacts,
     CustomerRecord,
     ItemRecord,
     LedgerNature,
@@ -58,6 +60,7 @@ from erp_connector_sdk.remote import (
 )
 from erp_connector_sdk.serve import CommandAnswerer, describe_adapter
 from erp_connector_sdk.types import HealthStatusEnum, StatusPayload
+from erp_connector_sdk.wire import DescribeResponse
 from tests.remote_fakes import TOKEN, FakeRunner, LedgerlyAdapter
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -451,7 +454,10 @@ def test_a_record_is_typed_by_the_far_sides_connector():
         "it is archived",
     )
     assert refused.value.source_connector == "ledgerly"
-    assert str(refused.value) == "Ledgerly customer 'archived' has no typed form: it is archived"
+    with pytest.raises(NotTypeable) as in_process_refused:
+        in_process.typed_record(archived)
+    assert str(refused.value) == str(in_process_refused.value), "labelled as the far side's connector labels it"
+    assert refused.value.label == in_process_refused.value.label == "ledgerly"
     mixed = list(adapter.typed_records([raws[0], archived, raws[1]]))
     assert [type(o).__name__ for o in mixed] == ["CustomerRecord", "NotTypeable", "CustomerRecord"]
 
@@ -510,11 +516,56 @@ def test_a_mis_assigned_answer_is_refused():
             result["results"][1]["erp_id"] = "c-9"
         return result
 
+    def retyped(command, result):
+        if command == "type_records":
+            result["results"][0]["record"]["kind"] = "supplier"
+        return result
+
+    def both(command, result):
+        if command == "type_records":
+            result["results"][0]["not_typeable"] = "it is archived"
+        return result
+
     raws = [_customer("c-1"), _customer("c-2")]
     for change in (short, renamed):
         adapter = _remote(_loopback(LedgerlyAdapter(), answered=change))
         with pytest.raises(AgentDispatchError, match="records it was not asked about"):
             list(adapter.typed_records(raws))
+    # An answer that does not even parse (a record typed as another kind, an outcome both typed and not)
+    # is the same documented error, never pydantic's.
+    for change in (retyped, both):
+        adapter = _remote(_loopback(LedgerlyAdapter(), answered=change))
+        with pytest.raises(AgentDispatchError, match="type_records answer is not readable by this SDK"):
+            list(adapter.typed_records(raws))
+
+
+def test_a_typed_record_this_sdk_cannot_read_is_a_dispatch_error():
+    """A later SDK's far side may type a record with a field this one does not know: typed records
+    forbid unknown fields, so the answer is refused as AgentDispatchError, as control facts are."""
+
+    def newer(command, result):
+        if command == "type_records":
+            result["results"][0]["record"]["loyalty_tier"] = "gold"
+        return result
+
+    adapter = _remote(_loopback(LedgerlyAdapter(), answered=newer))
+    with pytest.raises(AgentDispatchError, match="ledgerly's type_records answer is not readable") as refused:
+        adapter.typed_record(_customer("c-1"))
+    assert isinstance(refused.value.__cause__, ValidationError)
+
+
+def test_an_outcome_without_a_label_is_named_by_the_description():
+    def unlabelled(command, result):
+        if command == "type_records":
+            for outcome in result["results"]:
+                outcome.pop("label")
+        return result
+
+    adapter = _remote(_loopback(LedgerlyAdapter(), answered=unlabelled))
+    with pytest.raises(NotTypeable) as refused:
+        adapter.typed_record(_customer("archived"))
+    assert str(refused.value) == "Ledgerly customer 'archived' has no typed form: it is archived"
+    assert refused.value.reason == "it is archived"
 
 
 def test_control_facts_come_from_describe():
@@ -556,3 +607,25 @@ def test_control_facts_come_from_describe():
     with pytest.raises(AgentDispatchError, match="control facts are not readable by this SDK"):
         adapter.control_facts()
     assert adapter.supports(BOOKS_READ) and adapter.reads_records("customer")
+
+    # Nor do facts that are not even a JSON object.
+    for shape in ([{"party": "customer"}], "debtors", 7):
+        unreadable = describe_adapter("ledgerly", far, name="Ledgerly")
+        unreadable.control_facts = shape
+        adapter = _remote(_loopback(far, described=lambda d=unreadable: d))
+        assert adapter.reads_records("customer") and adapter.writes_records("customer")
+        with pytest.raises(AgentDispatchError, match="control facts are not readable by this SDK"):
+            adapter.control_facts()
+
+
+def test_a_relay_passes_the_far_sides_control_facts_on():
+    """A CommandAnswerer over a RemoteAdapter describes what the far side described, facts included."""
+    relay = _remote(_loopback(LedgerlyAdapter()))
+    assert describe_adapter("ledgerly", relay).control_facts is None, "not asked yet: the 1.0 set, as capabilities"
+    relay.describe()
+    relayed = DescribeResponse.model_validate(
+        result_or_raise("describe_connector", CommandAnswerer().answer(relay, "describe_connector", {}, caller="c"))
+    ).connectors[0]
+    assert BOOKS_READ in relayed.capabilities and relayed.books_read_kinds == ["customer"]
+    assert ControlFacts.model_validate(relayed.control_facts) == LedgerlyAdapter.books_control_facts
+    assert relay.control_facts() == LedgerlyAdapter.books_control_facts

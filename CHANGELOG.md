@@ -10,8 +10,8 @@ number promises is in the README, under *What a version number promises*.
 - Typing is part of the contract. `BaseERPAdapter.typed_record(raw)` answers the typed
   form of a raw record the connector read: pure, no I/O, no `authenticate` needed first.
   A record with no typed form raises `records.NotTypeable` (a `ValueError` with `kind`,
-  `erp_id`, `source_connector` and a `reason` a person reads; it survives pickling, a
-  subclass with its own `__init__` included); a kind the connector does not type raises
+  `erp_id`, `source_connector` and a `reason` a person reads; it survives pickling and
+  copying, a subclass with its own `__init__`, message or `__slots__` included); a kind the connector does not type raises
   `UnsupportedRecordKind` with the direction `type`. `typed_records(raws)` types many,
   in order, and yields each `NotTypeable` in place instead of raising it. Reads still
   return raw records; nothing types on read.
@@ -22,7 +22,8 @@ number promises is in the README, under *What a version number promises*.
   `opening_difference` (where an opening-balance set's difference goes, or `None`). Each
   account is an `AccountMatch`: by `source_ref`, by `name`, or by an `extension` value.
   A connector states its facts in the class attribute `books_control_facts`;
-  `control_facts()` answers them.
+  `control_facts()` answers them. The three models are frozen and their collections are
+  tuples: one object is shared by the whole process.
 - Two adoption checks in the conformance gate: `books_typed` (`BOOKS_READ`, an override of
   `typed_record` and the read kinds travel together) and `books_control_facts` (a books
   connector, and only one, sets `books_control_facts`; `ControlFacts()` states none and
@@ -30,19 +31,23 @@ number promises is in the README, under *What a version number promises*.
   still passes the baseline.
 - Wire protocol 1.2: the command `type_records`, batched (`TypeRecordsRequest`, at most
   `MAX_TYPE_RECORDS`; `TypeRecordsResponse` holds one `TypedOutcome` per record, in order,
-  echoing its kind and id, with the typed record or the reason it has none), and
+  echoing its kind and id, with the typed record, or the reason it has none and the
+  connector's label, so a `NotTypeable`'s message reads the same as in process), and
   `ConnectorDescription.control_facts`, which `describe_adapter` fills from the class
-  attribute. `CommandAnswerer` answers `type_records`.
+  attribute (a remote adapter that has described its far side passes that side's facts
+  on). `CommandAnswerer` answers `type_records`.
 - `RemoteAdapter.typed_records` sends `type_batch` records to a command and refuses an
-  answer for records it was not asked about; `typed_record` sends one;
-  `control_facts()` reads the far side's description once.
+  answer for records it was not asked about, or one it cannot read, as
+  `AgentDispatchError`; `typed_record` sends one; `control_facts()` reads the far side's
+  description once.
 
 ### Compatibility
 
 - A far side older than 1.2 answers `type_records` unsupported; the remote adapter raises
   `UnsupportedRecordKind`, saying the far side is older, and never types on its own.
-- Its description has no `control_facts`, read as `None`. Facts this SDK cannot read
-  raise from `control_facts()` only; the rest of the description is still used.
+- Its description has no `control_facts`, read as `None`. Facts this SDK cannot read,
+  of any shape, raise from `control_facts()` only; the rest of the description is still
+  used.
 - A 1.1 caller ignores the new description field. `PROTOCOL_MAJOR` stays 1.
 
 ### Deprecated, removed in 0.8.0

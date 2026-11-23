@@ -92,7 +92,8 @@ def describe_adapter(code: str, adapter: Any, *, name: str = "", bill_writer: An
 
     *bill_writer* is the connector's bill writer class or instance, when it has one. The
     control facts are read from the class attribute, never by calling a method, so nothing
-    is sent anywhere from here.
+    is sent anywhere from here. A ``RemoteAdapter`` instance that has already described its
+    far side (a relay) carries that far side's facts on, unread; one that has not states none.
     """
     versions = [
         VersionDescription(
@@ -109,12 +110,18 @@ def describe_adapter(code: str, adapter: Any, *, name: str = "", bill_writer: An
         supported_versions=versions,
         requires_credentials=bool(getattr(adapter, "requires_credentials", True)),
         bill_writer=describe_bill_writer(bill_writer) if bill_writer is not None else None,
-        control_facts=_dumped_facts(getattr(adapter, "books_control_facts", None)),
+        control_facts=_described_facts(adapter),
     )
 
 
-def _dumped_facts(facts: Any) -> dict[str, Any] | None:
-    return facts.model_dump(mode="json") if isinstance(facts, ControlFacts) else None
+def _described_facts(adapter: Any) -> Any:
+    facts = getattr(adapter, "books_control_facts", None)
+    if isinstance(facts, ControlFacts):
+        return facts.model_dump(mode="json")
+    # A RemoteAdapter that has asked its far side (a relay) passes the far side's facts on as they came,
+    # read or not, as it passes on the capabilities and read kinds describe() put on the instance.
+    described = getattr(adapter, "__dict__", {}).get("_description")
+    return described.control_facts if isinstance(described, ConnectorDescription) else None
 
 
 def describe_bill_writer(writer: Any) -> BillWriterDescription:
@@ -380,7 +387,7 @@ class CommandAnswerer:
         results = []
         for raw, out in zip(request.records, adapter.typed_records(request.records), strict=True):
             if isinstance(out, NotTypeable):
-                results.append(TypedOutcome(kind=raw.kind, erp_id=raw.erp_id, not_typeable=out.reason))
+                results.append(TypedOutcome(kind=raw.kind, erp_id=raw.erp_id, not_typeable=out.reason, label=out.label))
             else:
                 results.append(TypedOutcome(kind=raw.kind, erp_id=raw.erp_id, record=out))
         return dump(TypeRecordsResponse(results=results))

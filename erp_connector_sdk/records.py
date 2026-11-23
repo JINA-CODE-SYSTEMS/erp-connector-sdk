@@ -75,6 +75,7 @@ found missing there is added; ``extensions`` carries it until then.
 from __future__ import annotations
 
 import datetime as _dt
+from collections.abc import Iterator
 from decimal import Decimal
 from enum import Enum
 from typing import Any, Literal
@@ -125,24 +126,32 @@ class NotTypeable(ValueError):  # noqa: N818 — a signal with a reason, like Po
         super().__init__(_not_typeable_message(self.label, self.kind, self.erp_id, reason))
 
     def __reduce__(self) -> tuple[Any, ...]:
-        # Rebuilt without calling __init__, so a subclass whose own __init__ takes other arguments survives too.
-        return (
-            _rebuild_not_typeable,
-            (type(self), self.kind, self.erp_id, self.source_connector, self.reason, self.label),
-            self.__dict__,
-        )
+        # Rebuilt without calling __init__, so a subclass whose own __init__ takes other arguments survives
+        # too. Its args (a message of its own included) and the values in its __slots__ travel as they are;
+        # kind, erp_id and the rest are in __dict__, the state pickle restores.
+        slots = {
+            name: getattr(self, name)
+            for name in _slot_names(type(self))
+            if name not in ("__dict__", "__weakref__") and hasattr(self, name)
+        }
+        return (_rebuild_not_typeable, (type(self), self.args, slots), self.__dict__)
 
 
 def _not_typeable_message(label: str, kind: str, erp_id: str, reason: str) -> str:
     return f"{label} {kind} {erp_id!r} has no typed form: {reason}"
 
 
-def _rebuild_not_typeable(
-    cls: type[NotTypeable], kind: str, erp_id: str, source_connector: str, reason: str, label: str
-) -> NotTypeable:
+def _slot_names(cls: type) -> Iterator[str]:
+    for klass in cls.__mro__:
+        declared = klass.__dict__.get("__slots__", ())
+        yield from (declared,) if isinstance(declared, str) else declared
+
+
+def _rebuild_not_typeable(cls: type[NotTypeable], args: tuple[Any, ...], slots: dict[str, Any]) -> NotTypeable:
     exc = cls.__new__(cls)
-    exc.kind, exc.erp_id, exc.source_connector, exc.reason, exc.label = kind, erp_id, source_connector, reason, label
-    ValueError.__init__(exc, _not_typeable_message(label, kind, erp_id, reason))
+    ValueError.__init__(exc, *args)
+    for name, value in slots.items():
+        setattr(exc, name, value)
     return exc
 
 
@@ -318,7 +327,12 @@ class LedgerRecord(_Record):
 # ── how an ERP keeps its books ───────────────────────────
 
 
-class AccountMatch(_Part):
+class _Fact(BaseModel):
+    # Frozen: a connector's facts are one object, shared by every adapter and every host in the process.
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class AccountMatch(_Fact):
     """How to find one account among a company's typed ledgers. Exactly one way is set:
     ``source_ref``; ``name``; or ``extension`` + ``key`` + ``value``
     (``ledger.extensions[extension][key] == value``)."""
@@ -351,7 +365,7 @@ class AccountMatch(_Part):
         return isinstance(namespace, dict) and namespace.get(self.key) == self.value
 
 
-class PartyControl(_Part):
+class PartyControl(_Fact):
     """The account a party kind's balance sits on. If it matches a group (``is_group``), each party is a
     ledger of its own filed under that group; otherwise the parties' balances post to that one account."""
 
@@ -359,7 +373,7 @@ class PartyControl(_Part):
     account: AccountMatch
 
 
-class ControlFacts(_Part):
+class ControlFacts(_Fact):
     """How a connector's ERP keeps books, the same for every company it connects to. Static: no I/O.
 
     * ``parties``: the control account of each party kind, at most one each.
@@ -371,10 +385,14 @@ class ControlFacts(_Part):
 
     An account named by ``source_ref`` is the same in every company only when the ERP
     creates it, so such a match names a ``built_in`` account.
+
+    The facts are frozen and their collections are tuples: one object is shared by the
+    whole process. A ``built_in`` account is a record like any other; copy it
+    (``model_copy``) before changing it.
     """
 
-    parties: list[PartyControl] = Field(default_factory=list)
-    built_in: list[LedgerRecord] = Field(default_factory=list)
+    parties: tuple[PartyControl, ...] = ()
+    built_in: tuple[LedgerRecord, ...] = ()
     opening_difference: AccountMatch | None = None
 
     @model_validator(mode="after")

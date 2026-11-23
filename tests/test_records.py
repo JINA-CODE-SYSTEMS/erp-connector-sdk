@@ -11,6 +11,7 @@ matters: it can find a record by the external reference it stored with it.
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import json
 import pickle
@@ -596,6 +597,36 @@ def test_not_typeable_survives_pickling():
         )
 
 
+class _OwnMessage(NotTypeable):
+    """A subclass that words its message itself."""
+
+    def __init__(self, record: RawRecord, reason: str) -> None:
+        super().__init__(record, reason)
+        self.args = (f"cannot type {record.erp_id}: {reason}",)
+
+
+class _Slotted(NotTypeable):
+    __slots__ = ("company",)
+
+    def __init__(self, record: RawRecord, reason: str, company: str) -> None:
+        super().__init__(record, reason)
+        self.company = company
+
+
+def test_not_typeable_keeps_a_subclass_s_message_and_slots_wherever_it_is_copied():
+    raw = _raw(kind="ledger", erp_id="l-1")
+    own, slotted = _OwnMessage(raw, "it sits under no group"), _Slotted(raw, "it sits under no group", "Northwind")
+    own.add_note("read on 1 June")
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        for exc in (own, slotted):
+            for back in (pickle.loads(pickle.dumps(exc, protocol)), copy.copy(exc), copy.deepcopy(exc)):  # noqa: S301
+                assert type(back) is type(exc) and back.args == exc.args and str(back) == str(exc)
+                assert (back.kind, back.erp_id, back.reason) == ("ledger", "l-1", "it sits under no group")
+    assert pickle.loads(pickle.dumps(own)).args == ("cannot type l-1: it sits under no group",)  # noqa: S301
+    assert pickle.loads(pickle.dumps(own)).__notes__ == ["read on 1 June"]  # noqa: S301
+    assert pickle.loads(pickle.dumps(slotted)).company == "Northwind"  # noqa: S301
+
+
 _ASSETS = LedgerRecord(source_ref="grp-assets", name="Assets", is_group=True, nature=LedgerNature.ASSET)
 _DEBTORS = LedgerRecord(
     source_ref="grp-debtors", name="Debtors", is_group=True, nature=LedgerNature.ASSET, parent="grp-assets"
@@ -701,6 +732,27 @@ def test_control_facts_lookups():
     assert facts.control("employee") is None and ControlFacts().control("customer") is None
     assert facts.built_in_account("grp-debtors") == _DEBTORS and facts.built_in_account("Debtors") is None
     assert facts.built_in_named("Debtors") == _DEBTORS and facts.built_in_named("grp-debtors") is None
+
+
+def test_control_facts_cannot_be_changed_in_place():
+    """A connector's facts are one object for the whole process: what one caller does to the answer
+    must not change it for the next, nor slip an account past the validator."""
+    facts = _Typing().control_facts()
+    assert facts is _Typing.books_control_facts and isinstance(facts, ControlFacts)
+    assert isinstance(facts.parties, tuple) and isinstance(facts.built_in, tuple)
+    with pytest.raises(AttributeError):
+        facts.built_in.append(LedgerRecord(source_ref="zz", name="ZZ", nature=LedgerNature.ASSET))  # type: ignore[attr-defined]
+    with pytest.raises(ValidationError, match="frozen"):
+        facts.opening_difference = AccountMatch(name="Suspense")
+    with pytest.raises(ValidationError, match="frozen"):
+        facts.parties[0].party = "supplier"
+    with pytest.raises(ValidationError, match="frozen"):
+        facts.parties[0].account.source_ref = "grp-assets"
+    assert _Typing.books_control_facts.control("customer") == AccountMatch(source_ref="grp-debtors")
+    assert [a.source_ref for a in _Typing.books_control_facts.built_in] == ["grp-assets", "grp-debtors"]
+    # Its JSON is what it was with lists: a description reads the same.
+    assert json.loads(facts.model_dump_json())["built_in"][1]["parent"] == "grp-assets"
+    assert ControlFacts.model_validate(facts.model_dump(mode="json")) == facts
 
 
 class _Typing(_Ledgerbook):

@@ -63,8 +63,8 @@ record). `typed_records(raws)` types many and yields each `NotTypeable` in place
 What is the same in every company the ERP holds (the account each party kind's
 balance sits on, the accounts the ERP is created with, where an opening-balance
 difference goes) is a `ControlFacts` in the class attribute `books_control_facts`.
-`describe_connector` carries it, so a remote adapter's `control_facts()` asks the
-far side once.
+It is frozen, one object for the whole process. `describe_connector` carries it,
+so a remote adapter's `control_facts()` asks the far side once.
 
 **2. A normalised invoice**: `erp_connector_sdk.invoice.NormalisedInvoice`
 carries the ERP's own data in a fixed set of buckets (`header`, `lines`,
@@ -413,10 +413,11 @@ does not change between the two, and only the base URL changes between a
 gateway and a local agent. Each call is a command of the wire protocol
 (`erp_connector_sdk.agent_protocol`, version 1.2), with the shapes in
 `erp_connector_sdk.wire`; whole books are read in pages, typed in batches by the
-far side's connector and written one record at a time, a skipped poll is raised again as `PollSkipped`, and a bill writer is
-`adapter.bill_writer()`. ERP credentials never cross the wire: the far side keeps
-its own. A far side is built on `erp_connector_sdk.serve.CommandAnswerer`, which
-answers each command by calling a real adapter.
+far side's connector and written one record at a time, a skipped poll is raised
+again as `PollSkipped`, and a bill writer is `adapter.bill_writer()`. ERP
+credentials never cross the wire: the far side keeps its own. A far side is built
+on `erp_connector_sdk.serve.CommandAnswerer`, which answers each command by
+calling a real adapter.
 
 A host may instead install a commander once for every remote adapter, through
 the port `erp_connector_sdk.host.install_agent_commander`.
