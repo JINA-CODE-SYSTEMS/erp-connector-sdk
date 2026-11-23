@@ -34,6 +34,8 @@ OTHER_NUMBERS: dict[str, str] = {
 EMAILS: dict[str, str] = {
     "ap@example.test": "a customer's accounts-payable contact (a reserved test domain)",
     "billing@customer.example": "the README invoice's customer (a reserved example domain)",
+    "secret@erp.example.test": "a password before a host in a URL the outbound rules refuse (a reserved test domain)",
+    "user@erp.example.test": "a user name before a host the outbound rules refuse (a reserved test domain)",
 }
 
 ADDRESSES: dict[str, str] = {

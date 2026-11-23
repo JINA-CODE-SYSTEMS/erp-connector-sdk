@@ -138,7 +138,7 @@ _VOCABULARY = re.compile(
 
 #: Names that must stay for now, each for its reason, and only in the files named.
 _KEPT_NAMES: dict[str, frozenset[str]] = {
-    # The keyword's spelling before 0.4.0, accepted until 0.6.0 (see the keyword case below).
+    # The keyword's spelling before 0.4.0, accepted until 0.7.0 (see the keyword case below).
     "erp_connector_sdk/_compat.py": frozenset({"tenant_connector_id"}),
     "erp_connector_sdk/adapter.py": frozenset({"tenant_connector_id", "accepts_tenant_connector_id"}),
     "erp_connector_sdk/toolkit/rate_limiter.py": frozenset({"tenant_connector_id"}),

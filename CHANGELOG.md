@@ -3,6 +3,43 @@
 Every release is a tag, `v<version>`, and a tag is never moved. What a version
 number promises is in the README, under *What a version number promises*.
 
+## 0.6.0
+
+### Added
+
+- `erp_connector_sdk.outbound`: the rules for which addresses an outbound call may
+  reach when someone else chose the address, written once, with the standard library
+  only. `address_refusal(address, *, allow_private=False)` judges one address;
+  `check_host` and `check_url` judge a host or an `http`/`https` URL and every address
+  a name resolves to, through a resolver the caller may replace (`resolver=`, a
+  `Resolver`; the default `resolve` asks `socket.getaddrinfo` at call time);
+  `is_host_name` is the host-name syntax; `check_peer` judges the address a socket
+  actually reached; `OutboundRefused` (a `ValueError` that survives pickling) is the
+  refusal; `METADATA_ADDRESSES` the cloud metadata services. Strict by default; only
+  the boolean `True` relaxes it. A name that does not resolve when it is checked is let
+  through (and logged), so a consumer that checks a name must also call `check_peer` on
+  every connection it makes. Consumers keep their own transports and their own rules on
+  scheme, path and query.
+- The rules are stricter than either copy a consumer held before. Every special-purpose
+  block is written out, so the answer no longer changes with the Python patch release
+  (`fec0::/10` and `3fff::/20` were public on some). Documentation, reserved and
+  broadcast blocks are refused in both modes (they were allowed when relaxed, and called
+  private when strict); benchmarking (`198.18.0.0/15`, where fake-IP proxies answer) and
+  local-use NAT64 (`64:ff9b:1::/48`) stay allowed when relaxed only. More metadata
+  services are refused in both modes: Scaleway, Tencent Cloud, Azure's WireServer, and
+  Oracle Cloud, Akamai (Linode), OpenStack and AWS's resolver over IPv6, and metadata
+  carried in a Teredo, translated, unique-local or link-local IPv6 address. An IP
+  literal is judged as written and one with an IPv6 zone is refused; a host name has no
+  underscore, at most one trailing dot, no newline, and a last label that is not all
+  digits; port 0, surrounding space and C1 control characters are refused; a URL that
+  cannot be parsed is an `OutboundRefused`, not a bare `ValueError`.
+
+### Deprecated, removed in 0.7.0
+
+- The old spellings listed under 0.4.0 (`tenant_connector_id` and the names built on
+  it) are kept one more minor release: connectors released against 0.5 still declare
+  the old keyword. The warning now names 0.7.0.
+
 ## 0.5.1
 
 - The package is open source under the MIT licence (`LICENSE`).

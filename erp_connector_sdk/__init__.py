@@ -30,7 +30,9 @@ for. This package is everything it may depend on:
 * :mod:`erp_connector_sdk.conformance` - the gate every connector is held to, its fixture
   library and its readiness evidence. A connector author runs it against their own package;
 * :mod:`erp_connector_sdk.host` - ports: what a connector hands to whatever hosts it;
-* :mod:`erp_connector_sdk.toolkit` - helpers for reaching an ERP: TLS-pinned HTTP, OAuth2.
+* :mod:`erp_connector_sdk.toolkit` - helpers for reaching an ERP: TLS-pinned HTTP, OAuth2;
+* :mod:`erp_connector_sdk.outbound` - which addresses a call may reach when someone else chose
+  the address: ``check_url``, ``check_host``, ``check_peer`` and ``address_refusal``.
 
 THE BOUNDARY. This package imports no web framework and no task queue, directly
 or through a chain, and nothing from whatever product hosts it. The import

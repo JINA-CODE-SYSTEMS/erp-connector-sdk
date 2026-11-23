@@ -115,7 +115,7 @@ class GraphQLClient:
         tenant_connector_id: Any = _UNSET,
     ) -> None:
         """``tenant_connector_id=`` is ``connection_id``'s spelling before 0.4.0,
-        accepted with a ``DeprecationWarning`` until 0.6.0."""
+        accepted with a ``DeprecationWarning`` until 0.7.0."""
         connection_id = (
             renamed_keyword("connection_id", connection_id, "tenant_connector_id", tenant_connector_id) or "default"
         )

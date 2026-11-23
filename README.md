@@ -86,6 +86,14 @@ Helpers for reaching an ERP are in `erp_connector_sdk.toolkit`: HTTP sessions
 that refuse anything below TLS 1.2, an OAuth2 client, a per-connection rate
 limiter, a GraphQL transport and webhook signature checks.
 
+When a connector calls an address it did not choose (a URL a customer typed, a
+reference a remote service published, a redirect), `erp_connector_sdk.outbound`
+judges it: `check_url` and `check_host` before the call, `check_peer` on each
+connection right after it is made, both on `address_refusal`. Strict by default,
+only public addresses; `allow_private=True` lets a program on a customer's own
+machine reach that customer's network too. Cloud metadata services are refused
+in both modes. A refusal is `OutboundRefused`, a `ValueError`.
+
 ## A small complete connector
 
 Plainbooks is a made-up ERP with a JSON API: `GET /invoices` lists invoices,
@@ -406,11 +414,11 @@ the port `erp_connector_sdk.host.install_agent_commander`.
 Installs are from git tags; there is no package registry.
 
 ```
-pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.5.1"
+pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.6.0"
 ```
 
 An application pins a tag exactly. A library that depends on the SDK declares
-a version range, e.g. `erp-connector-sdk>=0.5,<0.6`.
+a version range, e.g. `erp-connector-sdk>=0.6,<0.7`.
 
 Optional extras: `cassettes` (recorded HTTP fixtures, through vcrpy) and
 `countries` (reading a country out of free text, through pycountry).
@@ -436,14 +444,15 @@ From 1.0 the usual rule applies: only a major release breaks anything.
 
 | Name | Use instead | Kept until |
 | --- | --- | --- |
-| the keyword `tenant_connector_id` (in `authenticate`, `record_detected_version`, `RateLimiter`, `GraphQLClient`) | `connection_id` | 0.6.0 |
-| `authenticate_with_tc` | `authenticate_connection` | 0.6.0 |
-| `accepts_tenant_connector_id` | `accepts_connection_id` | 0.6.0 |
-| `RateLimiter.tenant_connector_id` | `RateLimiter.connection_id` | 0.6.0 |
+| the keyword `tenant_connector_id` (in `authenticate`, `record_detected_version`, `RateLimiter`, `GraphQLClient`) | `connection_id` | 0.7.0 |
+| `authenticate_with_tc` | `authenticate_connection` | 0.7.0 |
+| `accepts_tenant_connector_id` | `accepts_connection_id` | 0.7.0 |
+| `RateLimiter.tenant_connector_id` | `RateLimiter.connection_id` | 0.7.0 |
 
 Each warns with a `DeprecationWarning` when used. 0.4.0 announced them for
 removal in 0.5.0; 0.5.0 keeps them one minor release longer, because connectors
-released against 0.4 still declare the old keyword. They go in 0.6.0.
+released against 0.4 still declare the old keyword. 0.6.0 keeps them once more,
+for the same reason. They go in 0.7.0.
 
 The wire field `tenant_connector_id` in a command's payload is not one of these:
 it is part of the wire protocol, and a protocol word is never renamed.

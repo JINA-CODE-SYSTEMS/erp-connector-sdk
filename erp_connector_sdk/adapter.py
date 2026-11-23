@@ -141,7 +141,7 @@ class BaseERPAdapter(abc.ABC):
     connection's id under it, and a connector that keeps state per connection
     (a sync cursor, a refreshed token) needs it. Use
     :func:`authenticate_connection` to pass it only to a connector that takes it.
-    Before 0.4.0 the keyword was spelled ``tenant_connector_id``; until 0.6.0 a
+    Before 0.4.0 the keyword was spelled ``tenant_connector_id``; until 0.7.0 a
     connector may still declare that spelling and a caller may still pass it, and
     either is translated to the other with a ``DeprecationWarning``.
     """
@@ -272,7 +272,7 @@ class BaseERPAdapter(abc.ABC):
         must never be able to fail an authenticate.
 
         ``tenant_connector_id=`` is the keyword's spelling before 0.4.0, accepted
-        with a ``DeprecationWarning`` until 0.6.0.
+        with a ``DeprecationWarning`` until 0.7.0.
         """
         connection_id = renamed_keyword(CONNECTION_ID, connection_id, OLD_CONNECTION_ID, tenant_connector_id)
         detected = (detected or "").strip()
@@ -612,7 +612,7 @@ def authenticate_connection(adapter: Any, credentials: dict, connection: Any) ->
     return adapter.authenticate(credentials)
 
 
-#: The names these two functions had before 0.4.0, kept until 0.6.0 so a host
+#: The names these two functions had before 0.4.0, kept until 0.7.0 so a host
 #: written against the earlier names runs unchanged. They are the same objects.
 accepts_tenant_connector_id = accepts_connection_id
 authenticate_with_tc = authenticate_connection
