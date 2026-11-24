@@ -32,7 +32,7 @@ from typing import Any
 
 import requests
 
-from erp_connector_sdk._compat import _UNSET, renamed_keyword
+from erp_connector_sdk._compat import _UNSET, refuse_removed_keyword
 from erp_connector_sdk.toolkit.http import secure_session
 from erp_connector_sdk.toolkit.rate_limiter import RateLimiter
 
@@ -114,11 +114,10 @@ class GraphQLClient:
         connection_id: str | None = None,
         tenant_connector_id: Any = _UNSET,
     ) -> None:
-        """``tenant_connector_id=`` is ``connection_id``'s spelling before 0.4.0,
-        accepted with a ``DeprecationWarning`` until 0.8.0."""
-        connection_id = (
-            renamed_keyword("connection_id", connection_id, "tenant_connector_id", tenant_connector_id) or "default"
-        )
+        """``tenant_connector_id=``, ``connection_id``'s spelling before 0.4.0,
+        stopped being accepted in 0.8.0: passing it raises ``TypeError``."""
+        refuse_removed_keyword("connection_id", "tenant_connector_id", tenant_connector_id)
+        connection_id = connection_id or "default"
         if not endpoint:
             raise ValueError("GraphQLClient requires a non-empty endpoint.")
         self._endpoint = endpoint

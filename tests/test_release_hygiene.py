@@ -139,7 +139,7 @@ _VOCABULARY = re.compile(
 
 #: Names that must stay for now, each for its reason, and only in the files named.
 _KEPT_NAMES: dict[str, frozenset[str]] = {
-    # The keyword's spelling before 0.4.0, accepted until 0.8.0 (see the keyword case below).
+    # The keyword's spelling before 0.4.0: refused since 0.8.0, still declarable until 0.9.0 (see the cases below).
     "erp_connector_sdk/_compat.py": frozenset({"tenant_connector_id"}),
     "erp_connector_sdk/adapter.py": frozenset({"tenant_connector_id", "accepts_tenant_connector_id"}),
     "erp_connector_sdk/toolkit/rate_limiter.py": frozenset({"tenant_connector_id"}),
@@ -338,73 +338,169 @@ class _Connection:
     pk = 41
 
 
-def test_old_keyword_is_accepted_with_a_warning():
-    """For one minor version both spellings work, in both pairings of connector and caller."""
-    from erp_connector_sdk.adapter import (
-        accepts_connection_id,
-        accepts_tenant_connector_id,
-        authenticate_connection,
-        authenticate_with_tc,
-    )
+def _here() -> int:
+    """The line number of the line that calls this."""
+    return sys._getframe(1).f_lineno
+
+
+def _deprecations(caught) -> list[warnings.WarningMessage]:
+    return [w for w in caught if issubclass(w.category, DeprecationWarning)]
+
+
+def _assert_warned_at(caught, line: int, *words: str, count: int = 1) -> None:
+    """*count* deprecation warnings, each pointing at *line* of this file and naming *words* and 0.9.0."""
+    found = _deprecations(caught)
+    assert len(found) == count, [str(w.message) for w in found]
+    for w in found:
+        assert (w.filename, w.lineno) == (__file__, line), (w.filename, w.lineno, str(w.message))
+        assert "0.9.0" in str(w.message), str(w.message)
+        for word in words:
+            assert word in str(w.message), (word, str(w.message))
+
+
+def test_the_old_keyword_is_refused_with_the_new_spelling_named():
+    """0.8.0: a caller can no longer pass ``tenant_connector_id=``; the ``TypeError`` names ``connection_id``."""
     from erp_connector_sdk.toolkit.graphql import GraphQLClient
     from erp_connector_sdk.toolkit.rate_limiter import RateLimiter
 
-    new, old, legacy = (
-        _adapter_class("NewStyle", _new_style)(),
-        _adapter_class("OldStyle", _old_style)(),
-        _adapter_class("NoId", _no_id)(),
-    )
+    new = _adapter_class("NewStyle", _new_style)()
+    with pytest.raises(TypeError, match=r"tenant_connector_id= stopped being accepted in 0\.8\.0; pass connection_id="):
+        new.authenticate({}, tenant_connector_id="c-2")
+    with pytest.raises(TypeError, match="connection_id="):
+        new.authenticate({}, connection_id="a", tenant_connector_id="b")
+    with pytest.raises(TypeError, match="connection_id="):
+        RateLimiter("acme", tenant_connector_id="c-6")
+    with pytest.raises(TypeError, match="connection_id="):
+        GraphQLClient("https://erp.example.test/graphql", headers_provider=dict, tenant_connector_id="c-8")
+    with pytest.raises(TypeError, match="connection_id="):
+        new.record_detected_version(tenant_connector_id="c-9", detected="1.0")
 
-    # The new keyword, on a connector that declares it: works, no warning.
+    # The new spelling everywhere is silent.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert new.authenticate({}, connection_id="c-1") == "c-1"
+        assert RateLimiter("acme", connection_id="c-5").connection_id == "c-5"
+        assert RateLimiter("acme", "c-7").connection_id == "c-7"
+        client = GraphQLClient("https://erp.example.test/graphql", headers_provider=dict, connection_id="c-8")
+        assert client._rate_limiter.connection_id == "c-8"
+        assert new.record_detected_version(connection_id="c-9", detected="1.0") == "1.0"
+        assert new.record_detected_version("c-9", "1.0") == "1.0"
 
-    # The old keyword from a caller, on a connector that declares the new one: works, warns.
-    with pytest.warns(DeprecationWarning, match="tenant_connector_id= is deprecated.*connection_id="):
-        assert new.authenticate({}, tenant_connector_id="c-2") == "c-2"
 
-    # A connector that still declares the old keyword: the old caller works unchanged and silently...
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        assert old.authenticate({}, tenant_connector_id="c-3") == "c-3"
-    # ...and a caller passing the new keyword reaches it, with a warning that names the connector.
-    with pytest.warns(DeprecationWarning, match="OldStyle.authenticate"):
-        assert old.authenticate({}, connection_id="c-4") == "c-4"
+def test_the_host_helper_is_silent_for_a_connector_written_for_0_4():
+    """``authenticate_connection`` passes the id to a connector that declares ``connection_id``, and says nothing."""
+    from erp_connector_sdk.adapter import accepts_connection_id, authenticate_connection
 
-    # Passing both is refused: the two could disagree.
-    with pytest.raises(TypeError, match="not both"):
-        new.authenticate({}, connection_id="a", tenant_connector_id="b")
-
-    # The host's helper passes the id under the spelling each connector declares, and says nothing.
+    new, legacy = _adapter_class("NewStyle", _new_style)(), _adapter_class("NoId", _no_id)()
+    old = _adapter_class("OldStyle", _old_style)()
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert authenticate_connection(new, {}, _Connection()) == "41"
-        assert authenticate_connection(old, {}, _Connection()) == "41"
         assert authenticate_connection(legacy, {}, _Connection()) == "nothing"
-    # Its old name is the same function, and the signature test answers for both spellings.
-    assert authenticate_with_tc is authenticate_connection
-    assert accepts_tenant_connector_id is accepts_connection_id
-    assert accepts_connection_id(new) and accepts_connection_id(old) and not accepts_connection_id(legacy)
-    assert accepts_connection_id(type(old)) and not accepts_connection_id(type(legacy))
+        # The signature test answers for both spellings, and says nothing either.
+        assert accepts_connection_id(new) and accepts_connection_id(old) and not accepts_connection_id(legacy)
+        assert accepts_connection_id(type(old)) and not accepts_connection_id(type(legacy))
     # A host asking the signature which keyword to pass still sees the connector's own.
     import inspect
 
     assert "tenant_connector_id" in inspect.signature(type(old).authenticate).parameters
     assert "connection_id" in inspect.signature(type(new).authenticate).parameters
 
-    # The toolkit and the version recorder take the same keyword, under either spelling.
-    assert RateLimiter("acme", connection_id="c-5").connection_id == "c-5"
-    with pytest.warns(DeprecationWarning, match="tenant_connector_id="):
-        limiter = RateLimiter("acme", tenant_connector_id="c-6")
-    assert limiter.connection_id == limiter.tenant_connector_id == "c-6"
-    assert RateLimiter("acme", "c-7").connection_id == "c-7"
-    with pytest.warns(DeprecationWarning, match="tenant_connector_id="):
-        client = GraphQLClient("https://erp.example.test/graphql", headers_provider=dict, tenant_connector_id="c-8")
-    assert client._rate_limiter.connection_id == "c-8"
-    with pytest.warns(DeprecationWarning, match="tenant_connector_id="):
-        assert new.record_detected_version(tenant_connector_id="c-9", detected="1.0") == "1.0"
-    assert new.record_detected_version("c-9", "1.0") == "1.0"
+
+def test_authenticate_with_tc_warns_at_the_caller():
+    """0.8.0: the old name warns, names ``authenticate_connection`` and 0.9.0, and still works."""
+    from erp_connector_sdk.adapter import authenticate_connection, authenticate_with_tc
+
+    assert authenticate_with_tc is not authenticate_connection
+    new = _adapter_class("NewStyle", _new_style)()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        line = _here() + 1
+        assert authenticate_with_tc(new, {}, _Connection()) == "41"
+    _assert_warned_at(caught, line, "authenticate_with_tc", "use authenticate_connection")
+
+    # On a connector that declares the old keyword: both warnings, both at the caller's line.
+    old = _adapter_class("OldStyle", _old_style)()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        line = _here() + 1
+        assert authenticate_with_tc(old, {}, _Connection()) == "41"
+    _assert_warned_at(caught, line, count=2)
+
+
+def test_accepts_tenant_connector_id_warns_at_the_caller():
+    """0.8.0: the old name warns, names ``accepts_connection_id`` and 0.9.0, and answers the same."""
+    from erp_connector_sdk.adapter import accepts_connection_id, accepts_tenant_connector_id
+
+    assert accepts_tenant_connector_id is not accepts_connection_id
+    new, legacy = _adapter_class("NewStyle", _new_style)(), _adapter_class("NoId", _no_id)()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        line = _here() + 1
+        assert accepts_tenant_connector_id(new)
+    _assert_warned_at(caught, line, "accepts_tenant_connector_id", "use accepts_connection_id")
+    with pytest.warns(DeprecationWarning):
+        assert not accepts_tenant_connector_id(legacy)
+
+
+def test_rate_limiter_s_old_attribute_warns_at_the_caller():
+    """0.8.0: ``RateLimiter.tenant_connector_id`` warns, names ``connection_id`` and 0.9.0, and reads the same."""
+    from erp_connector_sdk.toolkit.rate_limiter import RateLimiter
+
+    limiter = RateLimiter("acme", connection_id="c-6")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        line = _here() + 1
+        assert limiter.tenant_connector_id == "c-6"
+    _assert_warned_at(caught, line, "RateLimiter.tenant_connector_id", "read RateLimiter.connection_id")
+
+
+def test_a_connector_declaring_the_old_keyword_warns_at_the_caller():
+    """0.8.0: a connector whose ``authenticate`` declares the old keyword is still handed the id,
+    under either spelling and through the host's helper, and each call warns at the caller's line."""
+    from erp_connector_sdk.adapter import authenticate_connection
+
+    old = _adapter_class("OldStyle", _old_style)()
+    words = ("OldStyle.authenticate declares the keyword tenant_connector_id=", "declare connection_id=")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        line = _here() + 1
+        assert old.authenticate({}, tenant_connector_id="c-3") == "c-3"
+    _assert_warned_at(caught, line, *words)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        line = _here() + 1
+        assert old.authenticate({}, connection_id="c-4") == "c-4"
+    _assert_warned_at(caught, line, *words)
+
+    # Through the host's helper: one warning, at the host's line, not the helper's.
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        line = _here() + 1
+        assert authenticate_connection(old, {}, _Connection()) == "41"
+    _assert_warned_at(caught, line, *words)
+
+    # Passing both is refused: the two could disagree.
+    with pytest.raises(TypeError, match="not both"):
+        old.authenticate({}, connection_id="a", tenant_connector_id="b")
+
+
+def test_each_deprecation_warns_once_per_call_site():
+    """Python's default filter shows each warning once for the line that triggers it."""
+    from erp_connector_sdk.adapter import accepts_tenant_connector_id, authenticate_connection
+    from erp_connector_sdk.toolkit.rate_limiter import RateLimiter
+
+    old, limiter = _adapter_class("OldStyle", _old_style)(), RateLimiter("acme", connection_id="c-1")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        for _ in range(3):
+            authenticate_connection(old, {}, _Connection())
+            old.authenticate({}, connection_id="c-2")
+            accepts_tenant_connector_id(old)
+            assert limiter.tenant_connector_id == "c-1"
+    assert len(_deprecations(caught)) == 4, [str(w.message) for w in caught]
 
 
 # ── the README's example connector ───────────────────────
@@ -547,10 +643,13 @@ def test_a_connection_s_id_is_read_only_when_the_adapter_takes_it():
 
     no_id = SimpleNamespace()  # a connection with no pk at all
     assert authenticate_connection(TakesNoId(), {"k": 1}, no_id) == "ok"
-    assert authenticate_with_tc(TakesNoId(), {"k": 2}, no_id) == "ok"
+    with pytest.warns(DeprecationWarning, match="authenticate_connection"):
+        assert authenticate_with_tc(TakesNoId(), {"k": 2}, no_id) == "ok"
     with_id = SimpleNamespace(pk=42)
     assert authenticate_connection(TakesNewId(), {}, with_id) == "ok"
-    assert authenticate_connection(TakesOldId(), {}, with_id) == "ok"
+    # Not a subclass of the base class, so the host's helper is what warns.
+    with pytest.warns(DeprecationWarning, match="TakesOldId.authenticate declares"):
+        assert authenticate_connection(TakesOldId(), {}, with_id) == "ok"
     assert seen == [("none", {"k": 1}), ("none", {"k": 2}), ("new", "42"), ("old", "42")]
 
 

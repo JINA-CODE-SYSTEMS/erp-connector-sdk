@@ -28,13 +28,17 @@ from collections.abc import Iterable, Iterator
 from datetime import datetime
 
 from erp_connector_sdk._compat import (
+    _OLD_DECLARATION_WARNED,
     _UNSET,
     CONNECTION_ID,
     OLD_CONNECTION_ID,
+    REMOVED_IN,
     Any,
     accepting_both_spellings,
     declared_connection_keyword,
-    renamed_keyword,
+    old_declaration_message,
+    refuse_removed_keyword,
+    warn_deprecated,
 )
 from erp_connector_sdk.auth import AuthSession
 
@@ -153,9 +157,10 @@ class BaseERPAdapter(abc.ABC):
     connection's id under it, and a connector that keeps state per connection
     (a sync cursor, a refreshed token) needs it. Use
     :func:`authenticate_connection` to pass it only to a connector that takes it.
-    Before 0.4.0 the keyword was spelled ``tenant_connector_id``; until 0.8.0 a
-    connector may still declare that spelling and a caller may still pass it, and
-    either is translated to the other with a ``DeprecationWarning``.
+    Before 0.4.0 the keyword was spelled ``tenant_connector_id``. A caller can no
+    longer pass that spelling (0.8.0: ``TypeError``). Until 0.9.0 a connector may
+    still declare it: it is handed the id under either spelling, with a
+    ``DeprecationWarning`` pointing at the caller.
     """
 
     connector_type: str = ""
@@ -189,13 +194,14 @@ class BaseERPAdapter(abc.ABC):
     books_control_facts: ControlFacts | None = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Let a subclass's ``authenticate`` take the connection id under either spelling.
+        """Let a subclass's ``authenticate`` that declares the old keyword be passed ``connection_id``.
 
-        A connector and its host are released separately, so for one minor
-        version both pairings must work: a connector that declares the old
-        keyword called by a host that passes ``connection_id``, and a connector
-        that declares ``connection_id`` called by a host that passes the old one.
-        A signature that declares neither (or both) is left exactly as written.
+        A connector and its host are released separately: until 0.9.0 a connector
+        that declares the old keyword is still reached by a host that passes
+        ``connection_id``, with a ``DeprecationWarning``. A connector that declares
+        ``connection_id`` and is passed the old keyword raises a ``TypeError`` that
+        names ``connection_id``. A signature that declares neither (or both) is
+        left exactly as written.
         """
         super().__init_subclass__(**kwargs)
         own = cls.__dict__.get("authenticate")
@@ -287,10 +293,10 @@ class BaseERPAdapter(abc.ABC):
         Pure best-effort: every failure is swallowed and logged. A version probe
         must never be able to fail an authenticate.
 
-        ``tenant_connector_id=`` is the keyword's spelling before 0.4.0, accepted
-        with a ``DeprecationWarning`` until 0.8.0.
+        ``tenant_connector_id=``, the keyword's spelling before 0.4.0, stopped being
+        accepted in 0.8.0: passing it raises ``TypeError``.
         """
-        connection_id = renamed_keyword(CONNECTION_ID, connection_id, OLD_CONNECTION_ID, tenant_connector_id)
+        refuse_removed_keyword(CONNECTION_ID, OLD_CONNECTION_ID, tenant_connector_id)
         detected = (detected or "").strip()
         if not detected:
             return ""
@@ -649,8 +655,16 @@ def authenticate_connection(adapter: Any, credentials: dict, connection: Any) ->
     and a cursor-based connector reloads from the beginning on every poll. An
     adapter whose ``authenticate(self, credentials)`` takes no id would raise
     ``TypeError`` on the keyword, so it is passed only when accepted, and under
-    the spelling the adapter declares: no deprecation warning comes from here.
+    the spelling the adapter declares.
+
+    An adapter that declares the old keyword is still handed the id under it
+    until 0.9.0, with a ``DeprecationWarning`` pointing at this function's caller.
     """
+    return _authenticate_connection(adapter, credentials, connection, stacklevel=3)
+
+
+def _authenticate_connection(adapter: Any, credentials: dict, connection: Any, *, stacklevel: int) -> Any:
+    """:func:`authenticate_connection`; *stacklevel* points a warning at the host's line from here."""
     try:
         parameters = inspect.signature(adapter.authenticate).parameters
     except (TypeError, ValueError):
@@ -660,11 +674,33 @@ def authenticate_connection(adapter: Any, credentials: dict, connection: Any) ->
     if CONNECTION_ID in parameters:
         return adapter.authenticate(credentials, connection_id=str(connection.pk))
     if OLD_CONNECTION_ID in parameters:
-        return adapter.authenticate(credentials, **{OLD_CONNECTION_ID: str(connection.pk)})
+        warn_deprecated(old_declaration_message(type(adapter).__name__), stacklevel=stacklevel)
+        # Warned once, at the host's line: the connector's own wrapper says nothing more.
+        token = _OLD_DECLARATION_WARNED.set(adapter)
+        try:
+            return adapter.authenticate(credentials, **{OLD_CONNECTION_ID: str(connection.pk)})
+        finally:
+            _OLD_DECLARATION_WARNED.reset(token)
     return adapter.authenticate(credentials)
 
 
-#: The names these two functions had before 0.4.0, kept until 0.8.0 so a host
-#: written against the earlier names runs unchanged. They are the same objects.
-accepts_tenant_connector_id = accepts_connection_id
-authenticate_with_tc = authenticate_connection
+# ── The names these two functions had before 0.4.0 ──────────────────────────
+# Kept until 0.9.0 so a host written against the earlier names runs, with a warning.
+
+
+def accepts_tenant_connector_id(adapter: Any) -> bool:
+    """:func:`accepts_connection_id` under its name before 0.4.0. Deprecated: it goes in 0.9.0."""
+    warn_deprecated(
+        f"accepts_tenant_connector_id is deprecated and goes in {REMOVED_IN}; use accepts_connection_id instead",
+        stacklevel=2,
+    )
+    return accepts_connection_id(adapter)
+
+
+def authenticate_with_tc(adapter: Any, credentials: dict, connection: Any) -> Any:
+    """:func:`authenticate_connection` under its name before 0.4.0. Deprecated: it goes in 0.9.0."""
+    warn_deprecated(
+        f"authenticate_with_tc is deprecated and goes in {REMOVED_IN}; use authenticate_connection instead",
+        stacklevel=2,
+    )
+    return _authenticate_connection(adapter, credentials, connection, stacklevel=3)

@@ -345,7 +345,7 @@ MANIFEST = ConnectorManifest(
 [project]
 name = "plainbooks-connector"
 version = "0.1.0"
-dependencies = ["erp-connector-sdk>=0.7,<0.8"]
+dependencies = ["erp-connector-sdk>=0.8,<0.9"]
 
 [project.entry-points.erp_connectors]
 plainbooks = "plainbooks.manifest:MANIFEST"
@@ -843,11 +843,11 @@ database is down does not turn a successful ERP call into a failure.
 Installs are from git tags; there is no package registry.
 
 ```
-pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.7.1"
+pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.8.0"
 ```
 
 An application pins a tag exactly. A library that depends on the SDK declares
-a version range, e.g. `erp-connector-sdk>=0.7,<0.8`.
+a version range, e.g. `erp-connector-sdk>=0.8,<0.9`.
 
 Optional extras: `cassettes` (recorded HTTP fixtures, through vcrpy) and
 `countries` (reading a country out of free text, through pycountry).
@@ -873,22 +873,21 @@ From 1.0 the usual rule applies: only a major release breaks anything.
 
 | Name | Use instead | Kept until |
 | --- | --- | --- |
-| the keyword `tenant_connector_id` (in `authenticate`, `record_detected_version`, `RateLimiter`, `GraphQLClient`) | `connection_id` | 0.8.0 |
-| `authenticate_with_tc` | `authenticate_connection` | 0.8.0 |
-| `accepts_tenant_connector_id` | `accepts_connection_id` | 0.8.0 |
-| `RateLimiter.tenant_connector_id` | `RateLimiter.connection_id` | 0.8.0 |
+| `authenticate_with_tc` | `authenticate_connection` | 0.9.0 |
+| `accepts_tenant_connector_id` | `accepts_connection_id` | 0.9.0 |
+| `RateLimiter.tenant_connector_id` | `RateLimiter.connection_id` | 0.9.0 |
+| a connector whose `authenticate` declares the keyword `tenant_connector_id` | declare `connection_id` | 0.9.0 |
 
-Passing the old keyword warns with a `DeprecationWarning`, and so does
-passing `connection_id` to a connector that still declares the old one. Three
-uses do not warn, so search for them before moving to 0.8: a connector that
-declares the old keyword and is called through `authenticate_connection` (it is
-handed the spelling it declares), and the three names in the table after the
-first row (the two functions are the same objects as their new names, and the
-attribute reads the same value as `connection_id`).
+Each use warns with a `DeprecationWarning` that names what to use instead,
+pointing at the line that used it. A connector that declares the old keyword is
+still handed the connection's id, whether its caller passes `connection_id`,
+the old keyword, or goes through `authenticate_connection`, and each such call
+warns.
 
-0.4.0 announced them for removal in 0.5.0; 0.5.0 keeps them one minor release
-longer, because connectors released against 0.4 still declare the old keyword.
-0.6.0 and 0.7.0 each keep them once more, for the same reason. They go in 0.8.0.
+Passing the keyword `tenant_connector_id` (to `authenticate`,
+`record_detected_version`, `RateLimiter` or `GraphQLClient`) stopped being
+accepted in 0.8.0, after warning since 0.4.0: it raises a `TypeError` that names
+`connection_id`.
 
 The wire field `tenant_connector_id` in a command's payload is not one of these:
 it is part of the wire protocol, and a protocol word is never renamed.

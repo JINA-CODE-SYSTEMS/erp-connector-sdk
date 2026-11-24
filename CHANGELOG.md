@@ -3,6 +3,33 @@
 Every release is a tag, `v<version>`, and a tag is never moved. What a version
 number promises is in the README, under *What a version number promises*.
 
+## 0.8.0
+
+The connection id's old spelling: passing it is gone, and the four uses that were
+silent now warn.
+
+### Removed
+
+- The keyword `tenant_connector_id` from every caller: `authenticate` (of a connector
+  that declares `connection_id`), `BaseERPAdapter.record_detected_version`,
+  `RateLimiter` and `GraphQLClient`. Passing it raises a `TypeError` that names
+  `connection_id`. It warned from 0.4.0 to 0.7.x.
+
+### Deprecated, removed in 0.9.0
+
+These four kept working silently through 0.7.x. They still work in 0.8.0, and each now
+warns with a `DeprecationWarning` that names the new spelling and 0.9.0, pointing at the
+caller's line (so once per line that uses it):
+
+- `authenticate_with_tc`: use `authenticate_connection`. No longer the same object; a
+  function that warns and calls it.
+- `accepts_tenant_connector_id`: use `accepts_connection_id`, likewise.
+- `RateLimiter.tenant_connector_id`: read `RateLimiter.connection_id`.
+- A connector whose `authenticate` declares the keyword `tenant_connector_id`: declare
+  `connection_id`. It is still handed the connection's id, whether the caller passes
+  `connection_id`, the old keyword, or goes through `authenticate_connection` (which
+  warns at its caller's line).
+
 ## 0.7.1
 
 What a developer who never saw the code sees, reviewed again for 0.7.0. Nothing is

@@ -54,7 +54,7 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any, Protocol
 
-from erp_connector_sdk._compat import _UNSET, renamed_keyword
+from erp_connector_sdk._compat import _UNSET, REMOVED_IN, refuse_removed_keyword, warn_deprecated
 
 logger = logging.getLogger(__name__)
 
@@ -254,8 +254,8 @@ class RateLimiter:
     connection_id : str | None
         The host's id for the connection — limits are per connection; ``None``
         shares the one budget named ``"default"``. Before
-        0.4.0 this keyword was ``tenant_connector_id``; that spelling is accepted
-        with a ``DeprecationWarning`` until 0.8.0.
+        0.4.0 this keyword was ``tenant_connector_id``; that spelling stopped being
+        accepted in 0.8.0 (``TypeError``).
     rpm : int | None
         Requests per minute.  Defaults to the ``default_rpm`` the connector's manifest
         declares, else ``FALLBACK_RATE_LIMIT``.
@@ -279,9 +279,8 @@ class RateLimiter:
         sleep: Callable[[float], None] | None = None,
         tenant_connector_id: Any = _UNSET,
     ) -> None:
-        connection_id = (
-            renamed_keyword("connection_id", connection_id, "tenant_connector_id", tenant_connector_id) or "default"
-        )
+        refuse_removed_keyword("connection_id", "tenant_connector_id", tenant_connector_id)
+        connection_id = connection_id or "default"
         self.connector_type = connector_type
         self.connection_id = connection_id
         self.rpm = rpm or _declared_rpm(connector_type) or FALLBACK_RATE_LIMIT
@@ -300,7 +299,11 @@ class RateLimiter:
 
     @property
     def tenant_connector_id(self) -> str:
-        """``connection_id`` under its name before 0.4.0. Read it as ``connection_id``; this goes in 0.8.0."""
+        """``connection_id`` under its name before 0.4.0. Deprecated: read ``connection_id``; this goes in 0.9.0."""
+        warn_deprecated(
+            f"RateLimiter.tenant_connector_id is deprecated and goes in {REMOVED_IN}; read RateLimiter.connection_id instead",
+            stacklevel=2,
+        )
         return self.connection_id
 
     # ── time, read at the moment of use ───────────────────
