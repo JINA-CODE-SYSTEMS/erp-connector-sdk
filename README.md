@@ -712,6 +712,10 @@ the far side's connector and written one record at a time; a skipped poll is
 raised again as `PollSkipped`; a bill writer is `adapter.bill_writer()`. ERP
 credentials never cross the wire: the far side keeps its own.
 
+To call the hosted service described below instead, change two things: the base
+URL becomes `https://connectors-api.jinacode.systems` and the token is the API
+key you were issued. Leave out `session` and `verify`.
+
 A far side that runs several connectors, or serves several connections, picks
 the adapter by the payload's `agent_protocol.CONNECTOR_FIELD` and
 `CONNECTION_FIELD`. Asked `describe_connector` with an empty connector, it
@@ -721,6 +725,21 @@ answers every connector it runs: a `wire.DescribeResponse` of one
 
 A host may instead install a commander once for every remote adapter, through
 the port `erp_connector_sdk.host.install_agent_commander`.
+
+## Using ready-made connectors: the hosted service
+
+You do not have to write or run a connector yourself. We run ready-made
+connectors in a hosted service, and your app calls them through this package
+with `HttpsCommander`, exactly as in the example above. Your app holds no
+connector code and never handles an ERP credential: your end customer connects
+their ERP on the service's own screens.
+
+The service's address is `https://connectors-api.jinacode.systems`.
+`GET /v1/catalogue` there lists the connectors it offers today and what each can
+do; it needs no key.
+
+The service is in **early access**. Keys are issued on request: write to
+developers@jinacode.systems.
 
 ## Calling an address someone else chose
 
@@ -843,7 +862,7 @@ database is down does not turn a successful ERP call into a failure.
 Installs are from git tags; there is no package registry.
 
 ```
-pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.8.0"
+pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.8.1"
 ```
 
 An application pins a tag exactly. A library that depends on the SDK declares

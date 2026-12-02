@@ -3,6 +3,17 @@
 Every release is a tag, `v<version>`, and a tag is never moved. What a version
 number promises is in the README, under *What a version number promises*.
 
+## 0.8.1
+
+Documentation only: nothing is added, removed or renamed.
+
+- The README has a new section, *Using ready-made connectors: the hosted service*: we
+  run ready-made connectors, and an app calls them through this package with
+  `HttpsCommander`. It gives the service's address, says that `GET /v1/catalogue` lists
+  what it offers today without a key, and that keys are issued on request during early
+  access.
+- Under the remote example, one sentence says what to change to call the hosted service.
+
 ## 0.8.0
 
 The connection id's old spelling: passing it is gone, and the four uses that were

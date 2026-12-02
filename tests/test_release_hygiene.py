@@ -273,12 +273,19 @@ def _values_in_text(text: str) -> dict[str, set[str]]:
     return found
 
 
+#: Real addresses of our own that the README gives a reader on purpose. Not made up, so not
+#: listed with the made-up values; each with what it is for.
+OUR_ADDRESSES = {
+    "developers@jinacode.systems": "where a developer asks for a key to the hosted service",
+}
+
+
 def test_fixtures_hold_only_made_up_data():
-    """Every company name, tax number, email and address a fixture holds is one listed as made up."""
+    """Every company name, tax number, email and address a fixture holds is one listed as made up, or ours."""
     listed = {
         "company": made_up_values.COMPANY_NAMES,
         "tax": {**made_up_values.TAX_NUMBERS, **made_up_values.OTHER_NUMBERS},
-        "email": made_up_values.EMAILS,
+        "email": {**made_up_values.EMAILS, **OUR_ADDRESSES},
         "address": made_up_values.ADDRESSES,
     }
     unlisted: list[str] = []
