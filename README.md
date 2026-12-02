@@ -730,16 +730,16 @@ the port `erp_connector_sdk.host.install_agent_commander`.
 
 You do not have to write or run a connector yourself. We run ready-made
 connectors in a hosted service, and your app calls them through this package
-with `HttpsCommander`, exactly as in the example above. Your app holds no
-connector code and never handles an ERP credential: your end customer connects
-their ERP on the service's own screens.
+with `HttpsCommander`, exactly as in [A connector that runs somewhere else](#a-connector-that-runs-somewhere-else).
+Your app holds no connector code and never handles an ERP credential: your end
+customer connects their ERP on the service's own screens.
 
 The service's address is `https://connectors-api.jinacode.systems`.
 `GET /v1/catalogue` there lists the connectors it offers today and what each can
 do; it needs no key.
 
 The service is in **early access**. Keys are issued on request: write to
-developers@jinacode.systems.
+[developers@jinacode.systems](mailto:developers@jinacode.systems).
 
 ## Calling an address someone else chose
 
