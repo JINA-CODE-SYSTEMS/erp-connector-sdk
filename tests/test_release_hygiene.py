@@ -9,7 +9,7 @@
   a deprecation warning, in both pairings of an old and a new connector and host;
 * the README's example connector passes the conformance gate, and every code
   block a reader would copy from the README runs in a test;
-* the repository is still private.
+* the working repository is private, and its clean copy public (owner, 2026-12-02).
 
 The words these checks look for are spelled here so that this file does not
 match itself: a character class around one letter (``pe[p]pol``) matches the word
@@ -564,7 +564,7 @@ print(json.dumps({
     }
 
 
-# ── the repository is still private ──────────────────────
+# ── the working repository is private; the clean copy is public ──
 
 #: The clean copy this repository is published to. Nothing may be public until the owner decides.
 _CLEAN_COPY_OWNER = "JINA-CODE-SYSTEMS"
@@ -598,19 +598,25 @@ def _visibility(repository: str) -> str | None:
     return None
 
 
-def test_repository_is_still_private():
-    """This ticket makes nothing public: the working repository and its clean copy are private, or not there."""
+def test_the_working_repository_is_private_and_the_clean_copy_is_public():
+    """The working repository stays private. Its clean copy is public: the owner's decision of 2026-12-02.
+
+    Until then both were private, and this test held the clean copy to that. The clean copy is what the
+    publish script writes, with only the owner's no-reply identity in its history.
+    """
     if shutil.which("gh") is None:
         pytest.skip("not run: the GitHub command line is not installed, so GitHub cannot be asked")
     repository = _repository()
     if repository is None:
         pytest.skip("not run: this clone has no GitHub origin to ask about")
+    if repository.split("/", 1)[0] == _CLEAN_COPY_OWNER:
+        pytest.skip("not run: this is the clean copy itself, which has no working repository to ask about")
     clean_copy = f"{_CLEAN_COPY_OWNER}/{repository.split('/', 1)[1]}"
     answers = {name: _visibility(name) for name in (repository, clean_copy)}
     if answers[repository] is None:
         pytest.skip(f"not run: GitHub could not be asked about {repository} (no network, or not signed in)")
     assert answers[repository] == "private", f"{repository} is {answers[repository]}"
-    assert answers[clean_copy] in ("private", "absent", None), f"{clean_copy} is {answers[clean_copy]}"
+    assert answers[clean_copy] in ("public", None), f"{clean_copy} is {answers[clean_copy]}"
 
 
 def test_a_connection_s_id_is_read_only_when_the_adapter_takes_it():
