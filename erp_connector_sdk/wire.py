@@ -30,6 +30,7 @@ from erp_connector_sdk.records import (
     ItemRecord,
     LedgerRecord,
     RawRecord,
+    SalesReceiptRecord,
     SupplierRecord,
     TaxCodeRecord,
     VoucherRecord,
@@ -202,14 +203,21 @@ class ReadRecordsPage(_Envelope):
 
 # ── write_record ──────────────────────────────────────────
 
-TypedRecord = Annotated[
+#: A typed record of the books, told apart by its ``kind``: what a write carries.
+WireBookRecord = Annotated[
     CustomerRecord | SupplierRecord | ItemRecord | LedgerRecord | TaxCodeRecord | VoucherRecord,
+    Field(discriminator="kind"),
+]
+
+#: Any typed record, of the books or beside them (a sales receipt, 0.9.0): what typing answers.
+TypedRecord = Annotated[
+    CustomerRecord | SupplierRecord | ItemRecord | LedgerRecord | TaxCodeRecord | VoucherRecord | SalesReceiptRecord,
     Field(discriminator="kind"),
 ]
 
 
 class WriteRecordRequest(_Envelope):
-    record: TypedRecord
+    record: WireBookRecord
     key: WriteKey
 
 
@@ -378,6 +386,7 @@ __all__ = [
     "TypeRecordsResponse",
     "TypedOutcome",
     "TypedRecord",
+    "WireBookRecord",
     "VendorEnvelope",
     "VersionDescription",
     "WriteRecordRequest",

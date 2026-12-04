@@ -28,17 +28,14 @@ from collections.abc import Iterable, Iterator
 from datetime import datetime
 
 from erp_connector_sdk._compat import (
-    _OLD_DECLARATION_WARNED,
     _UNSET,
     CONNECTION_ID,
     OLD_CONNECTION_ID,
-    REMOVED_IN,
     Any,
-    accepting_both_spellings,
     declared_connection_keyword,
-    old_declaration_message,
+    refuse_old_declaration,
     refuse_removed_keyword,
-    warn_deprecated,
+    refusing_the_old_keyword,
 )
 from erp_connector_sdk.auth import AuthSession
 
@@ -48,6 +45,7 @@ from erp_connector_sdk.auth import AuthSession
 from erp_connector_sdk.capabilities import (  # noqa: F401 — the adapter's vocabulary
     BOOKS_NO_LOOKUP,
     BOOKS_READ,
+    BOOKS_TOMBSTONES,
     BOOKS_WRITE,
     BRANCH_KEY,
     DISCOVERY,
@@ -72,6 +70,8 @@ from erp_connector_sdk.records import (
     ControlFacts,
     NotTypeable,
     RawRecord,
+    RecordTombstone,
+    TypedRecord,
     UnsupportedRecordKind,
     WriteKey,
     WriteResult,
@@ -158,9 +158,8 @@ class BaseERPAdapter(abc.ABC):
     (a sync cursor, a refreshed token) needs it. Use
     :func:`authenticate_connection` to pass it only to a connector that takes it.
     Before 0.4.0 the keyword was spelled ``tenant_connector_id``. A caller can no
-    longer pass that spelling (0.8.0: ``TypeError``). Until 0.9.0 a connector may
-    still declare it: it is handed the id under either spelling, with a
-    ``DeprecationWarning`` pointing at the caller.
+    longer pass that spelling (0.8.0), nor a connector declare it (0.9.0): each is
+    a ``TypeError`` that names ``connection_id``.
     """
 
     connector_type: str = ""
@@ -194,22 +193,22 @@ class BaseERPAdapter(abc.ABC):
     books_control_facts: ControlFacts | None = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Let a subclass's ``authenticate`` that declares the old keyword be passed ``connection_id``.
+        """Hold a subclass's ``authenticate`` to the connection id's one spelling.
 
-        A connector and its host are released separately: until 0.9.0 a connector
-        that declares the old keyword is still reached by a host that passes
-        ``connection_id``, with a ``DeprecationWarning``. A connector that declares
-        ``connection_id`` and is passed the old keyword raises a ``TypeError`` that
-        names ``connection_id``. A signature that declares neither (or both) is
-        left exactly as written.
+        One that declares ``connection_id`` raises a ``TypeError`` naming it when it is
+        passed the old keyword. One that declares the old keyword is refused here, when
+        the class is defined (0.9.0; it warned through 0.8.x). A signature that declares
+        neither (or both) is left exactly as written.
         """
         super().__init_subclass__(**kwargs)
         own = cls.__dict__.get("authenticate")
-        if not inspect.isfunction(own) or getattr(own, "_accepts_both_connection_keywords", False):
+        if not inspect.isfunction(own) or getattr(own, "_refuses_the_old_keyword", False):
             return
         declared = declared_connection_keyword(own)
-        if declared is not None:
-            cls.authenticate = accepting_both_spellings(own, declared)  # type: ignore[method-assign]
+        if declared == OLD_CONNECTION_ID:
+            refuse_old_declaration(cls.__name__)
+        if declared == CONNECTION_ID:
+            cls.authenticate = refusing_the_old_keyword(own)  # type: ignore[method-assign]
 
     # ── capability introspection ──────────────────────────
 
@@ -572,7 +571,18 @@ class BaseERPAdapter(abc.ABC):
         """
         raise UnsupportedRecordKind(self.connector_type or type(self).__name__, kind, "read")
 
-    def typed_record(self, record: RawRecord) -> BookRecord:
+    def tombstone_for(self, record: RawRecord) -> RecordTombstone | None:
+        """*record*'s tombstone when the ERP holds it deleted, cancelled, voided or unposted; else ``None``.
+
+        Pure, like :meth:`typed_record`: no I/O and no ``authenticate`` first. A host asks it of
+        each raw record it reads; a record that has one left the books, and its
+        :meth:`typed_record` raises ``NotTypeable`` as before. A connector declares
+        ``BOOKS_TOMBSTONES`` exactly when it overrides this. The base class sees none, and so
+        does a remote adapter until protocol 1.3 carries tombstones (0.10.0).
+        """
+        return None
+
+    def typed_record(self, record: RawRecord) -> TypedRecord:
         """The typed form of *record*, a raw record this connector read.
 
         Pure: no I/O, and an in-process adapter needs no ``authenticate`` first, so a
@@ -588,7 +598,7 @@ class BaseERPAdapter(abc.ABC):
         """
         raise UnsupportedRecordKind(self.connector_type or type(self).__name__, record.kind, "type")
 
-    def typed_records(self, records: Iterable[RawRecord]) -> Iterator[BookRecord | NotTypeable]:
+    def typed_records(self, records: Iterable[RawRecord]) -> Iterator[TypedRecord | NotTypeable]:
         """Each of *records* typed, in order.
 
         A record with no typed form is answered by its ``NotTypeable``, yielded, not
@@ -642,7 +652,7 @@ def accepts_connection_id(adapter: Any) -> bool:
     adapter that adds the keyword is picked up without a list to edit.
     """
     parameters = inspect.signature(adapter.authenticate).parameters
-    return CONNECTION_ID in parameters or OLD_CONNECTION_ID in parameters
+    return CONNECTION_ID in parameters
 
 
 def authenticate_connection(adapter: Any, credentials: dict, connection: Any) -> Any:
@@ -654,53 +664,17 @@ def authenticate_connection(adapter: Any, credentials: dict, connection: Any) ->
     seller settings) need the id; without it each falls back to a stateless mode,
     and a cursor-based connector reloads from the beginning on every poll. An
     adapter whose ``authenticate(self, credentials)`` takes no id would raise
-    ``TypeError`` on the keyword, so it is passed only when accepted, and under
-    the spelling the adapter declares.
-
-    An adapter that declares the old keyword is still handed the id under it
-    until 0.9.0, with a ``DeprecationWarning`` pointing at this function's caller.
+    ``TypeError`` on the keyword, so it is passed only when accepted.
     """
-    return _authenticate_connection(adapter, credentials, connection, stacklevel=3)
-
-
-def _authenticate_connection(adapter: Any, credentials: dict, connection: Any, *, stacklevel: int) -> Any:
-    """:func:`authenticate_connection`; *stacklevel* points a warning at the host's line from here."""
     try:
         parameters = inspect.signature(adapter.authenticate).parameters
     except (TypeError, ValueError):
         parameters = {}  # type: ignore[assignment]
-    # The id is read only when the adapter takes it, as before 0.4.0: a host may pass a connection
-    # that has no id at all to an adapter that does not need one.
+    # The id is read only when the adapter takes it: a host may pass a connection that has no id
+    # at all to an adapter that does not need one.
     if CONNECTION_ID in parameters:
         return adapter.authenticate(credentials, connection_id=str(connection.pk))
     if OLD_CONNECTION_ID in parameters:
-        warn_deprecated(old_declaration_message(type(adapter).__name__), stacklevel=stacklevel)
-        # Warned once, at the host's line: the connector's own wrapper says nothing more.
-        token = _OLD_DECLARATION_WARNED.set(adapter)
-        try:
-            return adapter.authenticate(credentials, **{OLD_CONNECTION_ID: str(connection.pk)})
-        finally:
-            _OLD_DECLARATION_WARNED.reset(token)
+        # Not a subclass of the base class (that is refused when defined): refused here, never left without its id.
+        refuse_old_declaration(type(adapter).__name__)
     return adapter.authenticate(credentials)
-
-
-# ── The names these two functions had before 0.4.0 ──────────────────────────
-# Kept until 0.9.0 so a host written against the earlier names runs, with a warning.
-
-
-def accepts_tenant_connector_id(adapter: Any) -> bool:
-    """:func:`accepts_connection_id` under its name before 0.4.0. Deprecated: it goes in 0.9.0."""
-    warn_deprecated(
-        f"accepts_tenant_connector_id is deprecated and goes in {REMOVED_IN}; use accepts_connection_id instead",
-        stacklevel=2,
-    )
-    return accepts_connection_id(adapter)
-
-
-def authenticate_with_tc(adapter: Any, credentials: dict, connection: Any) -> Any:
-    """:func:`authenticate_connection` under its name before 0.4.0. Deprecated: it goes in 0.9.0."""
-    warn_deprecated(
-        f"authenticate_with_tc is deprecated and goes in {REMOVED_IN}; use authenticate_connection instead",
-        stacklevel=2,
-    )
-    return _authenticate_connection(adapter, credentials, connection, stacklevel=3)

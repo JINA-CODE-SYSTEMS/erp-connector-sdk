@@ -72,6 +72,7 @@ The flags, in one line each:
 | `FETCH_BY_REFERENCE` | looks one document up by its number or the ERP's record id |
 | `INBOUND_WRITE` | writes received bills into its ERP instead of reading invoices (`erp_connector_sdk.bills`) |
 | `BOOKS_READ`, `BOOKS_WRITE`, `BOOKS_NO_LOOKUP` | reads, or writes, whole books; cannot find a record it already wrote |
+| `BOOKS_TOMBSTONES` | answers a record it read that left the books as a `RecordTombstone` (`tombstone_for`) |
 
 **Typing and control facts.** A read returns the ERP's own record, raw. Typing
 it is a separate step the same connector answers: `typed_record(raw)` is pure (no
@@ -522,6 +523,23 @@ first); a record it reads but cannot type raises `NotTypeable`, never a
 `KeyError`. Writing is `write_record(record, key)` with `books_write_kinds` and
 `BOOKS_WRITE`; its docstring says how a write sent twice finds the first one.
 
+Beside the books there is one more kind, `sales_receipt` (0.9.0): a sale rung
+up at a till, with its lines, its payments and the receipts it refunds. It posts
+nothing itself. It names the voucher that holds its accounting, the session's
+or the day's entry (`session`) or its own invoice (`invoice`), so a host counts
+sales from vouchers or from receipts, never both. It is in `KNOWN_KINDS` and not
+in `RECORD_KINDS`: a caller reading `RECORD_KINDS` still has exactly the books.
+A connector lists it in `books_read_kinds` and types it like any other kind; it
+is never written.
+
+A record can leave the books: the ERP deleted, cancelled or voided it, or a
+posted entry was reset to draft. A connector that declares `BOOKS_TOMBSTONES`
+answers `tombstone_for(record)` with a `RecordTombstone` (`kind`, `source_ref`,
+`reason`, `seen_at`) for such a record, so a host that stored it learns it is
+gone without reading a `NotTypeable`'s sentence. Ask it of each raw record
+before typing it; `typed_record` still raises `NotTypeable` for one. It is
+pure, and a remote adapter answers `None` until protocol 1.3 (0.10.0).
+
 ## Trying the examples with no Plainbooks
 
 Plainbooks is made up, so nothing answers at `api.plainbooks.example`. This
@@ -862,7 +880,7 @@ database is down does not turn a successful ERP call into a failure.
 Installs are from git tags; there is no package registry.
 
 ```
-pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.8.1"
+pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.9.0"
 ```
 
 An application pins a tag exactly. A library that depends on the SDK declares
@@ -888,25 +906,19 @@ Before 1.0:
 
 From 1.0 the usual rule applies: only a major release breaks anything.
 
-### Names on their way out
+### Names that are gone
 
-| Name | Use instead | Kept until |
+| Name | Use instead | Gone in |
 | --- | --- | --- |
+| passing the keyword `tenant_connector_id` (to `authenticate`, `record_detected_version`, `RateLimiter` or `GraphQLClient`) | `connection_id` | 0.8.0 |
 | `authenticate_with_tc` | `authenticate_connection` | 0.9.0 |
 | `accepts_tenant_connector_id` | `accepts_connection_id` | 0.9.0 |
 | `RateLimiter.tenant_connector_id` | `RateLimiter.connection_id` | 0.9.0 |
 | a connector whose `authenticate` declares the keyword `tenant_connector_id` | declare `connection_id` | 0.9.0 |
 
-Each use warns with a `DeprecationWarning` that names what to use instead,
-pointing at the line that used it. A connector that declares the old keyword is
-still handed the connection's id, whether its caller passes `connection_id`,
-the old keyword, or goes through `authenticate_connection`, and each such call
-warns.
-
-Passing the keyword `tenant_connector_id` (to `authenticate`,
-`record_detected_version`, `RateLimiter` or `GraphQLClient`) stopped being
-accepted in 0.8.0, after warning since 0.4.0: it raises a `TypeError` that names
-`connection_id`.
+Each warned with a `DeprecationWarning` for at least one minor release first. Passing the
+old keyword raises a `TypeError` that names `connection_id`, and so does defining a
+connector that declares it, or handing one to `authenticate_connection`.
 
 The wire field `tenant_connector_id` in a command's payload is not one of these:
 it is part of the wire protocol, and a protocol word is never renamed.

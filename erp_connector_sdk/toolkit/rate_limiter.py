@@ -54,7 +54,7 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any, Protocol
 
-from erp_connector_sdk._compat import _UNSET, REMOVED_IN, refuse_removed_keyword, warn_deprecated
+from erp_connector_sdk._compat import _UNSET, refuse_removed_keyword
 
 logger = logging.getLogger(__name__)
 
@@ -296,15 +296,6 @@ class RateLimiter:
         # Adaptive backoff state
         self._base_rpm = self.rpm
         self._backoff_until: float = 0.0
-
-    @property
-    def tenant_connector_id(self) -> str:
-        """``connection_id`` under its name before 0.4.0. Deprecated: read ``connection_id``; this goes in 0.9.0."""
-        warn_deprecated(
-            f"RateLimiter.tenant_connector_id is deprecated and goes in {REMOVED_IN}; read RateLimiter.connection_id instead",
-            stacklevel=2,
-        )
-        return self.connection_id
 
     # ── time, read at the moment of use ───────────────────
 

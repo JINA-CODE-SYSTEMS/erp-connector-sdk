@@ -91,6 +91,7 @@ from erp_connector_sdk.records import (
     ControlFacts,
     NotTypeable,
     RawRecord,
+    TypedRecord,
     UnsupportedRecordKind,
     WriteKey,
     WriteResult,
@@ -433,14 +434,14 @@ class RemoteAdapter(BaseERPAdapter):
                 return
             page = self._read_page({"kind": kind, "page_token": page.next_page_token})
 
-    def typed_record(self, record: RawRecord) -> BookRecord:
+    def typed_record(self, record: RawRecord) -> TypedRecord:
         """*record* typed by the far side's connector: one ``type_records`` command."""
         out = next(iter(self.typed_records([record])))
         if isinstance(out, NotTypeable):
             raise out
         return out
 
-    def typed_records(self, records: Iterable[RawRecord]) -> Iterator[BookRecord | NotTypeable]:
+    def typed_records(self, records: Iterable[RawRecord]) -> Iterator[TypedRecord | NotTypeable]:
         """*records* typed by the far side's connector, :attr:`type_batch` to a command, in order.
 
         A far side older than 1.2 cannot type: ``UnsupportedRecordKind`` is raised, and
@@ -458,7 +459,7 @@ class RemoteAdapter(BaseERPAdapter):
         if chunk:
             yield from self._type_chunk(chunk)
 
-    def _type_chunk(self, chunk: list[RawRecord]) -> list[BookRecord | NotTypeable]:
+    def _type_chunk(self, chunk: list[RawRecord]) -> list[TypedRecord | NotTypeable]:
         try:
             data = self._dispatch(CommandType.TYPE_RECORDS, dump(TypeRecordsRequest(records=chunk)))
         except AgentDispatchError as exc:
@@ -484,7 +485,7 @@ class RemoteAdapter(BaseERPAdapter):
             for outcome, raw in zip(results, chunk, strict=True)
         ):
             raise AgentDispatchError("type_records answered for records it was not asked about")
-        typed: list[BookRecord | NotTypeable] = []
+        typed: list[TypedRecord | NotTypeable] = []
         for raw, outcome in zip(chunk, results, strict=True):
             if outcome.record is not None:
                 typed.append(outcome.record)

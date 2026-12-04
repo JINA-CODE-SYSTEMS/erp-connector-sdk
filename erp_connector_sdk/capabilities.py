@@ -20,6 +20,8 @@ plain strings so a declaration needs nothing but this module.
   (:mod:`erp_connector_sdk.records`), with ``books_read_kinds`` /
   ``books_write_kinds`` and ``books_control_facts`` on the adapter.
 * ``BOOKS_NO_LOOKUP``: writes books but cannot find a record it already wrote.
+* ``BOOKS_TOMBSTONES``: answers a deleted, cancelled, voided or unposted record it read
+  as a ``RecordTombstone`` (overrides ``tombstone_for``) (0.9.0).
 """
 
 from __future__ import annotations
@@ -80,10 +82,16 @@ BOOKS_WRITE = "BOOKS_WRITE"
 # together with ``BOOKS_WRITE``. The caller then owns de-duplication: it must
 # not send the same record twice.
 BOOKS_NO_LOOKUP = "BOOKS_NO_LOOKUP"
+# A record the connector reads that the ERP deleted, cancelled, voided or unposted is
+# answered by ``tombstone_for`` as a ``RecordTombstone``, so a host need not tell "gone"
+# from "malformed" by a ``NotTypeable``'s sentence. Declared exactly when the connector
+# overrides ``tombstone_for``, and only with ``BOOKS_READ``; the conformance gate checks it.
+BOOKS_TOMBSTONES = "BOOKS_TOMBSTONES"
 
 __all__ = [
     "BOOKS_NO_LOOKUP",
     "BOOKS_READ",
+    "BOOKS_TOMBSTONES",
     "BOOKS_WRITE",
     "BRANCH_KEY",
     "DISCOVERY",

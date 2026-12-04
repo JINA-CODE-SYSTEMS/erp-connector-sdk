@@ -51,6 +51,7 @@ from pathlib import Path
 from erp_connector_sdk.adapter import (
     BOOKS_NO_LOOKUP,
     BOOKS_READ,
+    BOOKS_TOMBSTONES,
     BOOKS_WRITE,
     BRANCH_KEY,
     ERROR_WB,
@@ -65,7 +66,7 @@ from erp_connector_sdk.adapter import (
 )
 from erp_connector_sdk.conformance import fprod
 from erp_connector_sdk.conformance.fixtures import FixtureError, FixtureLibrary
-from erp_connector_sdk.records import RECORD_KINDS, ControlFacts
+from erp_connector_sdk.records import KNOWN_KINDS, RECORD_KINDS, ControlFacts
 from erp_connector_sdk.registry import ConnectorRegistry
 from erp_connector_sdk.versions import validate_declaration
 
@@ -394,6 +395,7 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
     # A connector that reads books types what it reads: the same rule, with typed_record.
     add("books_typed", ADOPTION, *_books_consistent(adapter_cls, caps, BOOKS_READ, "typed_record", "books_read_kinds"))
     add("books_control_facts", ADOPTION, *_control_facts_declared(adapter_cls, caps))
+    add("books_tombstones", ADOPTION, *_tombstones_declared(adapter_cls, caps))
     # Supported source versions. Declaration-level only, like everything else
     # here: it checks the connector SAYS which versions it works against, in a
     # shape a test can parametrise over — not that it does. Fixture coverage per
@@ -428,20 +430,36 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
 def _books_consistent(
     adapter_cls: type, caps: tuple[str, ...], flag: str, method: str, kinds_attr: str
 ) -> tuple[bool, str]:
-    """Do *flag*, an override of *method* and a non-empty, known set of kinds travel together?"""
+    """Do *flag*, an override of *method* and a non-empty, known set of kinds travel together?
+
+    A read may name a kind beside the books (``KNOWN_KINDS``); a write only a kind of the books
+    (``RECORD_KINDS``): a document posts nothing, so there is nothing of it to write.
+    """
+    known = RECORD_KINDS if flag == BOOKS_WRITE else KNOWN_KINDS
     declared = flag in caps
     overrides = getattr(adapter_cls, method, None) is not getattr(BaseERPAdapter, method)
     raw_kinds = getattr(adapter_cls, kinds_attr, None) or ()
     kinds = set(raw_kinds) if isinstance(raw_kinds, set | frozenset | tuple | list) else {"<not a set>"}
-    unknown = sorted(str(k) for k in kinds if k not in RECORD_KINDS)
+    unknown = sorted(str(k) for k in kinds if k not in known)
     problems = []
     if declared != overrides:
         problems.append(f"{flag} declared={declared} but {method} overridden={overrides}")
     if declared != bool(kinds):
         problems.append(f"{flag} declared={declared} but {kinds_attr}={sorted(str(k) for k in kinds)}")
     if unknown:
-        problems.append(f"{kinds_attr} names unknown kinds {unknown}; known: {list(RECORD_KINDS)}")
+        problems.append(f"{kinds_attr} names unknown kinds {unknown}; known: {list(known)}")
     return (not problems), "; ".join(problems)
+
+
+def _tombstones_declared(adapter_cls: type, caps: tuple[str, ...]) -> tuple[bool, str]:
+    """Do ``BOOKS_TOMBSTONES`` and an override of ``tombstone_for`` travel together, and only with ``BOOKS_READ``?"""
+    declared = BOOKS_TOMBSTONES in caps
+    overrides = getattr(adapter_cls, "tombstone_for", None) is not BaseERPAdapter.tombstone_for
+    if declared != overrides:
+        return False, f"BOOKS_TOMBSTONES declared={declared} but tombstone_for overridden={overrides}"
+    if declared and BOOKS_READ not in caps:
+        return False, "BOOKS_TOMBSTONES declared without BOOKS_READ: there is no read to answer tombstones for"
+    return True, ""
 
 
 def _control_facts_declared(adapter_cls: type, caps: tuple[str, ...]) -> tuple[bool, str]:
@@ -499,6 +517,7 @@ ALL_CHECK_IDS: tuple[str, ...] = (
     "books_write",
     "books_typed",
     "books_control_facts",
+    "books_tombstones",
     "versions_declared",
     "fixtures_per_version",
 )
@@ -608,6 +627,9 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
     ),
     "books_control_facts": (
         "Sets `books_control_facts` to a `ControlFacts` exactly when it declares `BOOKS_READ` or `BOOKS_WRITE`"
+    ),
+    "books_tombstones": (
+        "Declares `BOOKS_TOMBSTONES` exactly when it overrides `tombstone_for`, and only with `BOOKS_READ`"
     ),
     "versions_declared": "Declares `supported_versions`",
     "fixtures_per_version": "Ships a normaliser fixture per declared source version",

@@ -30,6 +30,17 @@ Kind           What it is                                  Shape
 ``voucher``    any posted transaction                      :class:`VoucherRecord`
 =============  ==========================================  ========================
 
+Beside the books (0.9.0), one more kind, which posts nothing:
+
+=================  ======================================  ===========================
+``sales_receipt``  a sale rung up at a till or a counter   :class:`SalesReceiptRecord`
+=================  ======================================  ===========================
+
+It names the voucher that holds its accounting (the session's entry, or its own
+invoice), so it is in :data:`DOCUMENT_KINDS` and :data:`KNOWN_KINDS`, never in
+:data:`RECORD_KINDS`: a caller that reads those has the whole books and counts
+no sale twice. It is typed like any kind and never written.
+
 Every typed record carries a ``source_ref`` (the id it had in the ERP it came
 from) and an ``extensions`` dict, so a field the shape does not know is carried,
 not dropped.
@@ -93,11 +104,20 @@ ITEM = "item"
 LEDGER = "ledger"
 TAX_CODE = "tax_code"
 VOUCHER = "voucher"
+SALES_RECEIPT = "sales_receipt"
 
 #: The six record kinds, in the order a writer usually needs them: a voucher
 #: names parties, items, ledgers and tax codes; an item names ledgers and a tax
 #: code; a tax code names ledgers. It is a reading order, not a rule.
 RECORD_KINDS: tuple[str, ...] = (LEDGER, TAX_CODE, CUSTOMER, SUPPLIER, ITEM, VOUCHER)
+
+#: Kinds beside the books (0.9.0): a document a connector reads and types that posts nothing
+#: itself. Its accounting is in a voucher it names, so it is not one of :data:`RECORD_KINDS`: a
+#: caller that reads those has the whole books, and counts no sale twice.
+DOCUMENT_KINDS: tuple[str, ...] = (SALES_RECEIPT,)
+
+#: Every kind a raw record can be: the books, and the documents beside them.
+KNOWN_KINDS: tuple[str, ...] = RECORD_KINDS + DOCUMENT_KINDS
 
 
 class UnsupportedRecordKind(LookupError):
@@ -105,7 +125,7 @@ class UnsupportedRecordKind(LookupError):
 
     def __init__(self, connector: str, kind: str, direction: str) -> None:
         self.connector, self.kind, self.direction = connector, kind, direction
-        known = "" if kind in RECORD_KINDS else f" (known kinds: {', '.join(RECORD_KINDS)})"
+        known = "" if kind in KNOWN_KINDS else f" (known kinds: {', '.join(KNOWN_KINDS)})"
         super().__init__(f"{connector or 'connector'} does not {direction} {kind!r} records{known}")
 
 
@@ -163,7 +183,7 @@ class RawRecord(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: str = Field(..., description="One of RECORD_KINDS")
+    kind: str = Field(..., description="One of KNOWN_KINDS: RECORD_KINDS, or a kind beside the books")
     source_connector: str = Field(..., description="The connector that read it")
     erp_id: str = Field(..., description="The record's id in that ERP")
     data: dict[str, Any] = Field(default_factory=dict, description="The ERP's own record")
@@ -171,8 +191,8 @@ class RawRecord(BaseModel):
 
     @model_validator(mode="after")
     def _known_kind(self) -> RawRecord:
-        if self.kind not in RECORD_KINDS:
-            raise ValueError(f"unknown record kind {self.kind!r}; one of {', '.join(RECORD_KINDS)}")
+        if self.kind not in KNOWN_KINDS:
+            raise ValueError(f"unknown record kind {self.kind!r}; one of {', '.join(KNOWN_KINDS)}")
         return self
 
 
@@ -509,6 +529,46 @@ class VoucherRecord(_Record):
         return self
 
 
+# ── beside the books ─────────────────────────────────────
+
+
+class ReceiptPayment(_Part):
+    """One payment tendered against a receipt, as the ERP recorded it."""
+
+    method: str = Field(..., min_length=1, description="The ERP's own name for how it was paid")
+    amount: Decimal = Field(..., description="Negative for money handed back: change, or a refund paid out")
+    ledger: str | None = Field(
+        default=None, description="``source_ref`` of the ledger the method posts to, when the ERP names one"
+    )
+    at: _dt.datetime | None = None
+    extensions: dict[str, Any] = Field(default_factory=dict)
+
+
+class SalesReceiptRecord(_Record):
+    """A sale rung up at a till or a counter: what was sold and how it was paid. It posts nothing.
+
+    Its accounting is in a voucher, and it names which: ``invoice`` when it was invoiced
+    (that voucher is the sale), otherwise ``session``, the voucher the ERP posted for the
+    whole till session or day. A caller counting sales counts vouchers, or receipts, and
+    never both for the same sale. ``refund_of`` names the receipts a refund gives back.
+    """
+
+    kind: Literal["sales_receipt"] = "sales_receipt"
+    number: str = ""
+    date: _dt.date
+    party: str | None = Field(default=None, description="``source_ref`` of a customer record; none for a walk-in sale")
+    currency: str = ""
+    lines: list[VoucherLine] = Field(default_factory=list)
+    payments: list[ReceiptPayment] = Field(default_factory=list)
+    total: Decimal | None = Field(default=None, description="Tax included, as the ERP states it; below 0 for a refund")
+    tax_total: Decimal | None = None
+    refund_of: list[str] = Field(default_factory=list, description="``source_ref`` of each receipt this one refunds")
+    session: str | None = Field(
+        default=None, description="``source_ref`` of the voucher the ERP posted for the session the sale was in"
+    )
+    invoice: str | None = Field(default=None, description="``source_ref`` of the voucher it was invoiced as")
+
+
 #: Any one of the six typed records.
 BookRecord = CustomerRecord | SupplierRecord | ItemRecord | LedgerRecord | TaxCodeRecord | VoucherRecord
 
@@ -523,12 +583,67 @@ RECORD_SHAPES: dict[str, type[_Record]] = {
 }
 
 
+#: A document beside the books, of :data:`DOCUMENT_KINDS` (0.9.0).
+DocumentRecord = SalesReceiptRecord
+
+#: Any record a connector types: one of the books, or a document beside them.
+TypedRecord = BookRecord | DocumentRecord
+
+#: kind -> its typed shape, for the kinds beside the books.
+DOCUMENT_SHAPES: dict[str, type[_Record]] = {SALES_RECEIPT: SalesReceiptRecord}
+
+
+#: Why a record left the books: the ERP deleted it, cancelled it or voided it, or it was posted
+#: and is not now (a journal entry reset to draft: it posts nothing until it is posted again).
+TombstoneReason = Literal["deleted", "cancelled", "voided", "unposted"]
+TOMBSTONE_REASONS: tuple[str, ...] = ("deleted", "cancelled", "voided", "unposted")
+
+
+class RecordTombstone(BaseModel):
+    """A record the ERP no longer holds as part of its books (0.9.0).
+
+    A connector that declares ``BOOKS_TOMBSTONES`` answers one from ``tombstone_for`` for a
+    raw record it read that is deleted, cancelled, voided or unposted, so a host that stored
+    the record learns it is gone without reading a ``NotTypeable``'s sentence. ``seen_at`` is
+    when the connector saw it gone (UTC): the moment of its read, not of the deletion, which
+    few ERPs keep.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: str = Field(..., description="One of KNOWN_KINDS")
+    source_ref: str = Field(..., min_length=1, description="The record's id in the ERP: its RawRecord's erp_id")
+    reason: TombstoneReason
+    seen_at: _dt.datetime
+
+    @model_validator(mode="after")
+    def _known_kind(self) -> RecordTombstone:
+        if self.kind not in KNOWN_KINDS:
+            raise ValueError(f"unknown record kind {self.kind!r}; one of {', '.join(KNOWN_KINDS)}")
+        return self
+
+
 def parse_record(data: dict[str, Any]) -> BookRecord:
-    """Build the typed record *data* describes, picked by its ``kind``."""
+    """Build the typed record of the books *data* describes, picked by its ``kind``.
+
+    A kind beside the books is refused here, by name: :func:`parse_typed_record` builds those too.
+    """
     kind = data.get("kind") if isinstance(data, dict) else None
     shape = RECORD_SHAPES.get(kind) if isinstance(kind, str) else None
     if shape is None:
-        raise ValueError(f"unknown record kind {kind!r}; one of {', '.join(RECORD_KINDS)}")
+        beside = " (a kind beside the books: parse_typed_record builds it)" if kind in DOCUMENT_KINDS else ""
+        raise ValueError(f"unknown record kind {kind!r}{beside}; one of {', '.join(RECORD_KINDS)}")
+    return shape.model_validate(data)  # type: ignore[return-value]
+
+
+def parse_typed_record(data: dict[str, Any]) -> TypedRecord:
+    """Build any typed record *data* describes, of the books or beside them, picked by its ``kind``."""
+    kind = data.get("kind") if isinstance(data, dict) else None
+    shape = DOCUMENT_SHAPES.get(kind) if isinstance(kind, str) else None
+    if shape is None:
+        if kind not in KNOWN_KINDS:
+            raise ValueError(f"unknown record kind {kind!r}; one of {', '.join(KNOWN_KINDS)}")
+        return parse_record(data)
     return shape.model_validate(data)  # type: ignore[return-value]
 
 
@@ -610,7 +725,10 @@ class WriteResult(BaseModel):
 
 __all__ = [
     "CUSTOMER",
+    "DOCUMENT_KINDS",
+    "DOCUMENT_SHAPES",
     "ITEM",
+    "KNOWN_KINDS",
     "LEDGER",
     "RECORDS_VERSION",
     "RECORD_KINDS",
@@ -618,6 +736,8 @@ __all__ = [
     "REFUSED_BY_ERP",
     "REFUSED_MISSING_DEPENDENCY",
     "REFUSED_UNSUPPORTED_KIND",
+    "SALES_RECEIPT",
+    "TOMBSTONE_REASONS",
     "SUPPLIER",
     "TAX_CODE",
     "VOUCHER",
@@ -627,6 +747,7 @@ __all__ = [
     "Contact",
     "ControlFacts",
     "CustomerRecord",
+    "DocumentRecord",
     "ItemLedgers",
     "ItemRecord",
     "LedgerNature",
@@ -634,20 +755,26 @@ __all__ = [
     "NotTypeable",
     "OpeningBalance",
     "OpeningStock",
+    "parse_record",
+    "parse_typed_record",
     "PartyControl",
     "PaymentTerms",
     "Posting",
     "RawRecord",
+    "ReceiptPayment",
     "RecordRef",
+    "RecordTombstone",
+    "SalesReceiptRecord",
     "Side",
     "SupplierRecord",
     "TaxCodeRecord",
     "TaxRegistration",
+    "TombstoneReason",
+    "TypedRecord",
     "UnsupportedRecordKind",
     "VoucherLine",
     "VoucherRecord",
     "VoucherType",
     "WriteKey",
     "WriteResult",
-    "parse_record",
 ]

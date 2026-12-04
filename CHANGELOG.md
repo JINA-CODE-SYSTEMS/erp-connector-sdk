@@ -3,6 +3,50 @@
 Every release is a tag, `v<version>`, and a tag is never moved. What a version
 number promises is in the README, under *What a version number promises*.
 
+## 0.9.0
+
+A kind beside the books, the sales receipt; a record that left the books, the tombstone; and
+the four names 0.8.0 said would go.
+
+### Added
+
+- `records.RecordTombstone` (`kind`, `source_ref`, `reason`, `seen_at`), `TombstoneReason`
+  and `TOMBSTONE_REASONS` (`deleted`, `cancelled`, `voided`, `unposted`): a record the ERP
+  no longer holds as part of its books. `BaseERPAdapter.tombstone_for(record)` answers one,
+  purely; the base class answers `None`. A connector declares `BOOKS_TOMBSTONES` exactly
+  when it overrides it, and only with `BOOKS_READ`: the new adoption check
+  `books_tombstones` holds both. `typed_record` still raises `NotTypeable` for such a
+  record, so a 0.8 host is unchanged. The wire is unchanged (protocol 1.2): a
+  `RemoteAdapter` answers `None` until protocol 1.3 carries tombstones (0.10.0).
+
+- `sales_receipt` (`records.SALES_RECEIPT`) and its shape, `SalesReceiptRecord`: a sale
+  rung up at a till or a counter, with its `lines`, `payments` (`ReceiptPayment`: method,
+  amount, the ledger the method posts to), `total`, `tax_total` and `refund_of`. It posts
+  nothing: `session` names the voucher the ERP posted for its session, and `invoice` the
+  voucher it was invoiced as, so a host counts a sale from vouchers or from receipts, never
+  both.
+- `records.DOCUMENT_KINDS` (the kinds beside the books), `records.KNOWN_KINDS` (those and
+  `RECORD_KINDS`), `records.DOCUMENT_SHAPES`, `records.TypedRecord` (a record of the books
+  or beside them) and `records.parse_typed_record`.
+- `RECORD_KINDS` is unchanged: a caller that reads every kind in it still reads exactly the
+  books. A `RawRecord` may be any of `KNOWN_KINDS`; `books_read_kinds` may name
+  `sales_receipt` (the gate allows it), `books_write_kinds` may not.
+- `typed_record` and `typed_records` answer a `TypedRecord`, and `type_records` carries a
+  sales receipt over the wire (protocol 1.2 unchanged). `wire.TypedRecord` includes it;
+  `wire.WireBookRecord`, which a write request carries, does not. `parse_record` still
+  builds only the books, and names `parse_typed_record` when handed a receipt.
+
+### Removed
+
+As 0.8.0 announced, each after warning through 0.8.x:
+
+- `authenticate_with_tc`: use `authenticate_connection`.
+- `accepts_tenant_connector_id`: use `accepts_connection_id`.
+- `RateLimiter.tenant_connector_id`: read `RateLimiter.connection_id`.
+- A connector whose `authenticate` declares the keyword `tenant_connector_id`: it is
+  refused when its class is defined (and by `authenticate_connection` when it is not a
+  subclass of `BaseERPAdapter`), with a `TypeError` that names `connection_id`.
+
 ## 0.8.1
 
 Documentation only: nothing is added, removed or renamed.

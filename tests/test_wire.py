@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
+from pydantic import ValidationError
 
 from erp_connector_sdk.agent_protocol import (
     ERROR_UNKNOWN_PAGE_TOKEN,
@@ -27,7 +28,9 @@ from erp_connector_sdk.records import (
     OpeningBalance,
     PartyControl,
     RawRecord,
+    ReceiptPayment,
     RecordRef,
+    SalesReceiptRecord,
     Side,
     VoucherRecord,
     WriteKey,
@@ -157,6 +160,18 @@ ENVELOPES = [
     TypedOutcome(kind="customer", erp_id="c-1", record=CustomerRecord(source_ref="c-1", name="Northwind Traders")),
     TypedOutcome(kind="voucher", erp_id="v-1", record=_voucher()),
     TypedOutcome(kind="customer", erp_id="archived", not_typeable="it is archived"),
+    # 0.9.0: a kind beside the books is typed over the wire too.
+    TypedOutcome(
+        kind="sales_receipt",
+        erp_id="o-7",
+        record=SalesReceiptRecord(
+            source_ref="o-7",
+            date=date(2026, 11, 20),
+            payments=[ReceiptPayment(method="Cash", amount=Decimal("-0.005"))],
+            total=Decimal("4.805"),
+            session="m-3",
+        ),
+    ),
     TypeRecordsResponse(
         results=[
             TypedOutcome(
@@ -335,3 +350,15 @@ def test_a_description_carries_the_control_facts():
 
     assert describe_adapter("plain", _NoBooks).control_facts is None
     assert describe_adapter("plain", object()).control_facts is None
+
+
+def test_a_write_carries_a_record_of_the_books_and_never_a_receipt():
+    """0.9.0: a sales receipt is typed over the wire, never written: it posts nothing."""
+    receipt = SalesReceiptRecord(source_ref="o-7", date=date(2026, 11, 20))
+    with pytest.raises(ValidationError):
+        WriteRecordRequest.model_validate(
+            {
+                "record": json.loads(receipt.model_dump_json()),
+                "key": {"source_connector": "till", "kind": "sales_receipt", "source_ref": "o-7"},
+            }
+        )

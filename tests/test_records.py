@@ -528,6 +528,15 @@ def test_books_flags_must_match_the_methods():
         capabilities = (*_Ledgerbook.capabilities, BOOKS_NO_LOOKUP)
 
     assert "BOOKS_NO_LOOKUP declared without BOOKS_WRITE" in result(_NoLookupNoWrite, "books_write").detail
+
+    # 0.9.0: a read may name a kind beside the books; a write may not, a document posts nothing.
+    class _Receipts(_Ledgerbook):
+        connector_type = "receipts"
+        books_read_kinds = frozenset({"customer", "sales_receipt"})
+        books_write_kinds = frozenset({"customer", "sales_receipt"})
+
+    assert result(_Receipts, "books_read").passed
+    assert "unknown kinds ['sales_receipt']" in result(_Receipts, "books_write").detail
     assert result(_NoLookup, "books_write").passed
 
     # These are adoption checks: a connector that fails one still passes the baseline,
@@ -866,3 +875,146 @@ def test_a_books_connector_written_for_0_6_passes_the_baseline():
     assert {"books_typed", "books_control_facts"} <= {r.id for r in report.adoption_failures}
     ratcheted = GateHost(registry, graduated=lambda: {"ledgerbook": frozenset({"books_typed"})})
     assert [r.id for r in check_connector(ratcheted, "ledgerbook").graduated_regressions()] == ["books_typed"]
+
+
+# ── beside the books (0.9.0) ─────────────────────────────
+
+
+def _receipt(**changes) -> records.SalesReceiptRecord:
+    fields = {
+        "source_ref": "order-7",
+        "number": "Shop/0007",
+        "date": dt.date(2026, 11, 20),
+        "party": "cust-42",
+        "currency": "EUR",
+        "lines": [VoucherLine(description="Espresso", item="item-1", quantity=Decimal(2), unit_price=Decimal("2.40"))],
+        "payments": [
+            records.ReceiptPayment(method="Cash", amount=Decimal("10"), ledger="ledger-cash"),
+            records.ReceiptPayment(method="Cash", amount=Decimal("-5.20"), extensions={"is_change": True}),
+        ],
+        "total": Decimal("4.80"),
+        "tax_total": Decimal("0.80"),
+        "session": "session-move-3",
+    }
+    return records.SalesReceiptRecord(**{**fields, **changes})
+
+
+def test_a_sales_receipt_is_a_kind_beside_the_books_not_one_of_them():
+    assert records.SALES_RECEIPT == "sales_receipt"
+    assert records.DOCUMENT_KINDS == ("sales_receipt",)
+    assert "sales_receipt" not in RECORD_KINDS and "sales_receipt" not in RECORD_SHAPES, (
+        "reading the books counts no sale twice"
+    )
+    assert records.KNOWN_KINDS == (*RECORD_KINDS, "sales_receipt")
+    raw = RawRecord(
+        kind="sales_receipt", source_connector="till", erp_id="7", data={}, fetched_at=dt.datetime(2026, 11, 20)
+    )
+    assert raw.kind == "sales_receipt"
+    with pytest.raises(
+        ValidationError, match="one of ledger, tax_code, customer, supplier, item, voucher, sales_receipt"
+    ):
+        RawRecord(kind="budget", source_connector="till", erp_id="7", fetched_at=dt.datetime(2026, 11, 20))
+    assert "known kinds" not in str(UnsupportedRecordKind("till", "sales_receipt", "read"))
+
+
+def test_a_sales_receipt_names_where_its_accounting_is_and_round_trips():
+    receipt = _receipt()
+    assert (receipt.kind, receipt.session, receipt.invoice, receipt.refund_of) == (
+        "sales_receipt",
+        "session-move-3",
+        None,
+        [],
+    )
+    assert sum(p.amount for p in receipt.payments) == receipt.total, "change is a payment below zero"
+    dumped = json.loads(receipt.model_dump_json())
+    assert records.parse_typed_record(dumped) == receipt
+    assert dumped["total"] == "4.80" and dumped["payments"][1]["amount"] == "-5.20"
+    refund = _receipt(source_ref="order-8", total=Decimal("-4.80"), refund_of=["order-7"], invoice=None)
+    assert refund.refund_of == ["order-7"]
+    invoiced = _receipt(invoice="inv-9")
+    assert (invoiced.session, invoiced.invoice) == ("session-move-3", "inv-9")
+
+    # A field the shape does not know is refused by name; a payment needs its method.
+    with pytest.raises(ValidationError, match="postings"):
+        records.SalesReceiptRecord(**{**receipt.model_dump(), "postings": []})
+    with pytest.raises(ValidationError, match="method"):
+        records.ReceiptPayment(method="", amount=Decimal(1))
+
+
+def test_parse_record_builds_the_books_and_parse_typed_record_everything():
+    receipt = json.loads(_receipt().model_dump_json())
+    with pytest.raises(ValueError, match=r"'sales_receipt' \(a kind beside the books: parse_typed_record builds it\)"):
+        parse_record(receipt)
+    customer = CustomerRecord(source_ref="c-1", name="Northwind Traders")
+    assert records.parse_typed_record(json.loads(customer.model_dump_json())) == customer
+    with pytest.raises(ValueError, match="unknown record kind 'budget'; one of .*sales_receipt"):
+        records.parse_typed_record({"kind": "budget"})
+
+
+# ── tombstones (0.9.0) ───────────────────────────────────
+
+
+def test_a_tombstone_names_a_known_kind_an_id_and_why_it_left_the_books():
+    seen = dt.datetime(2026, 12, 4, 9, 0, tzinfo=dt.UTC)
+    gone = records.RecordTombstone(kind="voucher", source_ref="txn-9", reason="deleted", seen_at=seen)
+    assert records.RecordTombstone.model_validate_json(gone.model_dump_json()) == gone
+    assert set(records.TOMBSTONE_REASONS) == {"deleted", "cancelled", "voided", "unposted"}
+    assert records.RecordTombstone(kind="sales_receipt", source_ref="7", reason="cancelled", seen_at=seen)
+    for bad in (
+        {"kind": "invoice"},
+        {"source_ref": ""},
+        {"reason": "archived"},
+        {"extra": 1},
+    ):
+        with pytest.raises(ValidationError):
+            records.RecordTombstone(
+                **{"kind": "voucher", "source_ref": "txn-9", "reason": "deleted", "seen_at": seen, **bad}
+            )
+    with pytest.raises(ValidationError):
+        gone.reason = "voided"  # frozen
+
+
+def test_the_base_adapter_sees_no_tombstone_and_the_flag_travels_with_the_override():
+    from erp_connector_sdk.capabilities import BOOKS_TOMBSTONES
+
+    assert _Typing().tombstone_for(_raw(kind="customer", erp_id="c-1")) is None
+
+    def result(adapter: type):
+        report = check_connector(GateHost(_registry(adapter)), adapter.connector_type)
+        return next(r for r in report.results if r.id == "books_tombstones")
+
+    assert "books_tombstones" in ALL_CHECK_IDS and "books_tombstones" in CHECK_DESCRIPTIONS
+
+    def _gone(self, record):
+        seen = dt.datetime(2026, 12, 4, tzinfo=dt.UTC)
+        return records.RecordTombstone(kind=record.kind, source_ref=record.erp_id, reason="deleted", seen_at=seen)
+
+    class _Tombstones(_Typing):
+        connector_type = "tombstones"
+        capabilities = (*_Typing.capabilities, BOOKS_TOMBSTONES)
+        tombstone_for = _gone
+
+    class _Undeclared(_Typing):
+        connector_type = "undeclared_tombstones"
+        tombstone_for = _gone
+
+    class _FlagOnly(_Typing):
+        connector_type = "flag_only"
+        capabilities = (*_Typing.capabilities, BOOKS_TOMBSTONES)
+
+    class _NoRead(_Stub):
+        connector_type = "no_read"
+        capabilities = (FETCH, NORMALISE, BOOKS_TOMBSTONES)
+        tombstone_for = _gone
+
+    for adapter in (_Stub, _Typing, _Tombstones):
+        r = result(adapter)
+        assert r.passed and r.level == ADOPTION, (adapter.__name__, r.detail)
+    assert _Tombstones().tombstone_for(_raw(kind="customer", erp_id="c-1")).reason == "deleted"
+    for adapter, says in (
+        (_Undeclared, "declared=False but tombstone_for overridden=True"),
+        (_FlagOnly, "declared=True but tombstone_for overridden=False"),
+        (_NoRead, "without BOOKS_READ"),
+    ):
+        r = result(adapter)
+        assert not r.passed and says in r.detail, (adapter.__name__, r.detail)
