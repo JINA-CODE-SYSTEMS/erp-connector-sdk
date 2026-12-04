@@ -29,6 +29,8 @@ TAX_NUMBERS: dict[str, str] = {
 OTHER_NUMBERS: dict[str, str] = {
     "0001112223334": "an item barcode, 13 digits",
     "2000000001234": "the id of a custom field an ERP holds a status in",
+    "000111222333": "a supplier's bank account number in the purchase-side examples, 12 digits",
+    "000000001": "the routing code beside that account, nine digits",
 }
 
 EMAILS: dict[str, str] = {

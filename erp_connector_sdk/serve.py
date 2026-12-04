@@ -53,8 +53,9 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from erp_connector_sdk.adapter import BaseERPAdapter, PollSkipped
+from erp_connector_sdk.adapter import BaseERPAdapter, PollSkipped, check_totals_request, read_without_warning
 from erp_connector_sdk.agent_protocol import (
+    CALLER_PROTOCOL_FIELD,
     ERROR_BILL_WRITE,
     ERROR_DUPLICATE_BILL,
     ERROR_NO_BILL_WRITER,
@@ -64,7 +65,7 @@ from erp_connector_sdk.agent_protocol import (
     CommandType,
 )
 from erp_connector_sdk.bills import BaseBillWriter, BillWriteError, DuplicateBillError, UnresolvedVoucher
-from erp_connector_sdk.records import ControlFacts, NotTypeable, RawRecord, UnsupportedRecordKind
+from erp_connector_sdk.records import ControlFacts, NotTypeable, RecordStream, RecordTombstone, UnsupportedRecordKind
 from erp_connector_sdk.types import ErrorPayload, StatusPayload
 from erp_connector_sdk.wire import (
     MAX_PAGE_SIZE,
@@ -72,6 +73,7 @@ from erp_connector_sdk.wire import (
     BillWriterDescription,
     BillWriterRequest,
     BillWriterResponse,
+    ChangeEntry,
     CommandResult,
     CommitSyncPositionResponse,
     ConnectorDescription,
@@ -81,18 +83,28 @@ from erp_connector_sdk.wire import (
     ExtensionFieldsResponse,
     InvoiceStateRequest,
     InvoiceStateResponse,
+    ReadRecordChangesPage,
+    ReadRecordChangesRequest,
     ReadRecordsPage,
     ReadRecordsRequest,
+    ReadTotalsRequest,
+    ReadTotalsResponse,
     TypedOutcome,
     TypeRecordsRequest,
     TypeRecordsResponse,
     VendorEnvelope,
     VersionDescription,
     WriteRecordRequest,
+    WriteRecordStatusRequest,
+    WriteRecordStatusResponse,
+    answering,
     dump,
 )
 
 logger = logging.getLogger(__name__)
+
+#: The commands protocol 1.3 brought: whoever sends one speaks 1.3 at least.
+_SINCE_1_3 = frozenset({CommandType.READ_RECORD_CHANGES, CommandType.WRITE_RECORD_STATUS, CommandType.READ_TOTALS})
 
 #: Seconds an unused ``read_records`` position is kept.
 DEFAULT_PAGE_TTL = 300.0
@@ -135,6 +147,8 @@ def describe_adapter(code: str, adapter: Any, *, name: str = "", bill_writer: An
         requires_credentials=bool(getattr(adapter, "requires_credentials", True)),
         bill_writer=describe_bill_writer(bill_writer) if bill_writer is not None else None,
         control_facts=_described_facts(adapter),
+        record_status_kinds=sorted(getattr(adapter, "record_status_kinds", ())),
+        books_totals_kinds=sorted(getattr(adapter, "books_totals_kinds", ())),
     )
 
 
@@ -164,8 +178,10 @@ def describe_bill_writer(writer: Any) -> BillWriterDescription:
 class _OpenRead:
     caller: str
     kind: str
-    records: Iterator[RawRecord]
+    records: Iterator[Any]
     expires: float
+    #: The cursor read's stream, when the read is one (1.3): its next cursor is on the last page.
+    stream: RecordStream | None = None
 
 
 class CommandAnswerer:
@@ -206,13 +222,33 @@ class CommandAnswerer:
             command = CommandType(command_type)
         except ValueError:
             return CommandResult.unsupported(command_type)
+        # The caller's protocol, as it states it: an answer leaves out what it cannot read. A
+        # caller that states none speaks 1.2 or older, unless it sent a command 1.3 brought.
+        stated = payload.get(CALLER_PROTOCOL_FIELD) if isinstance(payload, dict) else None
+        peer = str(stated) if stated else (None if command in _SINCE_1_3 else "1.2")
+        try:
+            with answering(peer):
+                return self._answer(command, adapter, payload, caller, description, bill_writer)
+        except Exception as exc:  # pragma: no cover — _answer answers every failure itself
+            logger.exception("Command %s failed", command.value)
+            return CommandResult.failed(exc.__class__.__name__, str(exc))
+
+    def _answer(
+        self,
+        command: CommandType,
+        adapter: BaseERPAdapter,
+        payload: dict[str, Any],
+        caller: str,
+        description: Callable[[], ConnectorDescription] | None,
+        bill_writer: Callable[[], BaseBillWriter] | None,
+    ) -> CommandResult:
         try:
             handler = getattr(self, f"_{command.value}")
             if command is CommandType.DESCRIBE_CONNECTOR:
                 result = handler(adapter, payload, description)
             elif command is CommandType.BILL_WRITER:
                 result = handler(adapter, payload, bill_writer)
-            elif command is CommandType.READ_RECORDS:
+            elif command in (CommandType.READ_RECORDS, CommandType.READ_RECORD_CHANGES):
                 result = handler(adapter, payload, caller)
             else:
                 result = handler(adapter, payload)
@@ -320,21 +356,59 @@ class CommandAnswerer:
     def _read_records(self, adapter: BaseERPAdapter, payload: dict, caller: str) -> dict:
         request = ReadRecordsRequest.model_validate(payload)
         size = min(request.page_size, MAX_PAGE_SIZE)
-        now = self._clock()
-        with self._lock:
-            for token in [t for t, r in self._reads.items() if r.expires <= now]:
-                self._reads.pop(token, None)
-            if request.page_token:
-                open_read = self._reads.pop(request.page_token, None)
-                if open_read is None or open_read.caller != caller or open_read.kind != request.kind:
-                    raise _UnknownPageToken(request.page_token)
-            else:
-                open_read = None
+        open_read = self._continued(request.page_token, caller, request.kind, cursor_read=False)
         if open_read is None:
             # Asked before any record is read: a connector that cannot read the kind refuses here.
+            # A 1.1 caller's ``since`` is relayed without a warning here: the caller was warned.
             open_read = _OpenRead(
-                caller, request.kind, iter(adapter.read_records(request.kind, since=request.since)), 0
+                caller, request.kind, iter(read_without_warning(adapter, request.kind, request.since)), 0
             )
+        page, next_token = self._page(open_read, size)
+        return dump(ReadRecordsPage(kind=request.kind, records=page, next_page_token=next_token))
+
+    def _read_record_changes(self, adapter: BaseERPAdapter, payload: dict, caller: str) -> dict:
+        request = ReadRecordChangesRequest.model_validate(payload)
+        size = min(request.page_size, MAX_PAGE_SIZE)
+        open_read = self._continued(request.page_token, caller, request.kind, cursor_read=True)
+        if open_read is None:
+            stream = adapter.read_records(request.kind, cursor=request.cursor)
+            if not isinstance(stream, RecordStream):
+                raise BadRequest(f"{adapter.connector_type}'s cursor read did not answer a RecordStream")
+            open_read = _OpenRead(caller, request.kind, stream, 0, stream=stream)
+        page, next_token = self._page(open_read, size)
+        assert open_read.stream is not None  # noqa: S101 — set above, for a cursor read only
+        next_cursor = open_read.stream.next_cursor if next_token is None else None
+        complete = open_read.stream.complete if next_token is None else None
+        return dump(
+            ReadRecordChangesPage(
+                kind=request.kind,
+                entries=[ChangeEntry.of(change) for change in page],
+                next_page_token=next_token,
+                next_cursor=next_cursor,
+                complete=complete,
+            )
+        )
+
+    def _continued(self, token: str | None, caller: str, kind: str, *, cursor_read: bool) -> _OpenRead | None:
+        """The read *token* continues, dropping every expired one; ``None`` when no token is given."""
+        now = self._clock()
+        with self._lock:
+            for held in [t for t, r in self._reads.items() if r.expires <= now]:
+                self._reads.pop(held, None)
+            if not token:
+                return None
+            open_read = self._reads.pop(token, None)
+        if (
+            open_read is None
+            or open_read.caller != caller
+            or open_read.kind != kind
+            or (open_read.stream is not None) != cursor_read
+        ):
+            raise _UnknownPageToken(token)
+        return open_read
+
+    def _page(self, open_read: _OpenRead, size: int) -> tuple[list[Any], str | None]:
+        """Up to *size* entries of *open_read*, and the token of the next page when there may be more."""
         page = list(itertools.islice(open_read.records, size))
         next_token: str | None = None
         if len(page) == size:
@@ -346,7 +420,7 @@ class CommandAnswerer:
                 open_read.expires = self._clock() + self._page_ttl
                 with self._lock:
                     self._reads[next_token] = open_read
-        return dump(ReadRecordsPage(kind=request.kind, records=page, next_page_token=next_token))
+        return page, next_token
 
     def open_reads(self) -> int:
         """How many paged reads are held. For a test, and a heartbeat's counts."""
@@ -413,11 +487,38 @@ class CommandAnswerer:
         request = TypeRecordsRequest.model_validate(payload)
         results = []
         for raw, out in zip(request.records, adapter.typed_records(request.records), strict=True):
+            if isinstance(out, RecordTombstone):  # never asked for: only raw records are sent to be typed
+                raise BadRequest("type_records takes raw records, not tombstones")
             if isinstance(out, NotTypeable):
                 results.append(TypedOutcome(kind=raw.kind, erp_id=raw.erp_id, not_typeable=out.reason, label=out.label))
             else:
                 results.append(TypedOutcome(kind=raw.kind, erp_id=raw.erp_id, record=out))
         return dump(TypeRecordsResponse(results=results))
+
+    # ── 1.3 ──────────────────────────────────────────────
+
+    @staticmethod
+    def _write_record_status(adapter: BaseERPAdapter, payload: dict) -> dict:
+        request = WriteRecordStatusRequest.model_validate(payload)
+        result = adapter.write_record_status(
+            request.kind, request.source_ref, request.status, expected_revision=request.expected_revision
+        )
+        return dump(WriteRecordStatusResponse(result=result))
+
+    @staticmethod
+    def _read_totals(adapter: BaseERPAdapter, payload: dict) -> dict:
+        request = ReadTotalsRequest.model_validate(payload)
+        # The request is checked here, as the connector would: an undeclared kind answers
+        # unsupported_record_kind, an unknown grouping bad_request. What the connector raises
+        # after that is its own failure, logged and answered by its class, never the caller's.
+        try:
+            check_totals_request(adapter, request.kind, request.group_by)
+        except ValueError as exc:
+            if isinstance(exc, UnsupportedRecordKind):
+                raise
+            raise BadRequest(str(exc)) from exc
+        totals = adapter.read_totals(request.kind, request.period, request.group_by)
+        return dump(ReadTotalsResponse(totals=totals))
 
 
 __all__ = [

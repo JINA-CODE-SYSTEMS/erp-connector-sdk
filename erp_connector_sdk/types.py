@@ -51,6 +51,9 @@ class StatusPayload(BaseModel):
     # The field's name predates 0.4.0 and is kept: hosts and connectors set and read it.
     asp_reference_id: str = Field(default="", description="The receiving service's reference for the document")
     timestamp: datetime
+    #: Where a person reads more about the status, when the host has a page for it (0.10.0). A
+    #: connector writes it where its ERP has room, and an older connector ignores it.
+    link: str = Field(default="", description="Where a person reads more, when the host has a page for it")
 
 
 # ── ErrorPayload ──────────────────────────────────

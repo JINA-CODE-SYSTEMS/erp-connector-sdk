@@ -1,0 +1,37 @@
+{
+  "kind": "voucher",
+  "source_ref": "bill-2201",
+  "revision": "2207",
+  "voucher_type": "purchase",
+  "date": "2026-11-03",
+  "number": "INV-88017",
+  "party": "supp-7",
+  "currency": "EUR",
+  "narration": "Packing material, November",
+  "lines": [
+    {
+      "description": "Corrugated boxes",
+      "item": "item-boxes",
+      "quantity": "400",
+      "unit": "pcs",
+      "unit_price": "0.85",
+      "amount": "340.00",
+      "tax_code": "tax-std",
+      "tax_amount": "68.00"
+    },
+    {
+      "description": "Delivery",
+      "amount": "25.00",
+      "tax_code": "tax-std",
+      "tax_amount": "5.00"
+    }
+  ],
+  "postings": [
+    {"ledger": "led-purchases", "side": "debit", "amount": "365.00"},
+    {"ledger": "led-input-tax", "side": "debit", "amount": "73.00"},
+    {"ledger": "supp-7", "side": "credit", "amount": "438.00"}
+  ],
+  "net_amount": "365.00",
+  "tax_amount": "73.00",
+  "gross_amount": "438.00"
+}

@@ -20,8 +20,15 @@ plain strings so a declaration needs nothing but this module.
   (:mod:`erp_connector_sdk.records`), with ``books_read_kinds`` /
   ``books_write_kinds`` and ``books_control_facts`` on the adapter.
 * ``BOOKS_NO_LOOKUP``: writes books but cannot find a record it already wrote.
+* ``BOOKS_CURSOR``: reads a kind from a cursor (``read_records(kind, cursor=...)``)
+  and says where the next read starts (0.10.0).
 * ``BOOKS_TOMBSTONES``: answers a deleted, cancelled, voided or unposted record it read
-  as a ``RecordTombstone`` (overrides ``tombstone_for``) (0.9.0).
+  as a ``RecordTombstone`` (overrides ``tombstone_for``) (0.9.0); in a cursor read the
+  tombstone takes the record's place (0.10.0).
+* ``RECORD_STATUS_WB``: writes a status onto a record of the books, a supplier or a
+  purchase voucher (``write_record_status``, ``record_status_kinds``) (0.10.0).
+* ``BOOKS_TOTALS``: answers per-party totals of a voucher type for a period
+  (``read_totals``, ``books_totals_kinds``) (0.10.0).
 """
 
 from __future__ import annotations
@@ -88,10 +95,26 @@ BOOKS_NO_LOOKUP = "BOOKS_NO_LOOKUP"
 # overrides ``tombstone_for``, and only with ``BOOKS_READ``; the conformance gate checks it.
 BOOKS_TOMBSTONES = "BOOKS_TOMBSTONES"
 
+# The connector reads a kind from a cursor: ``read_records(kind, cursor=...)`` takes
+# the position the last read ended at and the read says where the next one starts
+# (``RecordStream.next_cursor``). Declared exactly when its ``read_records`` takes
+# ``cursor``, and only with ``BOOKS_READ``; the conformance gate checks both ways.
+BOOKS_CURSOR = "BOOKS_CURSOR"
+# The connector writes a status onto a record of the books (a supplier, a purchase
+# voucher): ``write_record_status`` overridden and ``record_status_kinds`` named,
+# all three together. The words of the status are the host's; the connector adds none.
+RECORD_STATUS_WB = "RECORD_STATUS_WB"
+# The connector answers per-party totals of a voucher type for a period, from its
+# ERP's own report: ``read_totals`` overridden and ``books_totals_kinds`` named, all
+# three together. A host compares them with what it read, to know the read is whole.
+BOOKS_TOTALS = "BOOKS_TOTALS"
+
 __all__ = [
+    "BOOKS_CURSOR",
     "BOOKS_NO_LOOKUP",
     "BOOKS_READ",
     "BOOKS_TOMBSTONES",
+    "BOOKS_TOTALS",
     "BOOKS_WRITE",
     "BRANCH_KEY",
     "DISCOVERY",
@@ -104,6 +127,7 @@ __all__ = [
     "MC",
     "NORMALISE",
     "POLL",
+    "RECORD_STATUS_WB",
     "SELLER_ADDR_PER_INVOICE",
     "STATUS_WB",
 ]

@@ -652,6 +652,18 @@ def test_readme_books_example_runs(tmp_path):
     assert len(lines) == len(ALL_CHECK_IDS) and all(line.startswith("pass ") for line in lines), lines
 
 
+def test_readme_purchases_example_runs(tmp_path):
+    """A cursor read kept through the port, a supplier's masked accounts and a total, as the README shows."""
+    runs = _readme_tree(tmp_path)
+    assert _run_readme(tmp_path, runs["purchases"]) == [
+        "changed: bill-2201",
+        "gone: bill-2188",
+        "kept: True next read from 17",
+        "Northwind Traders ['Example Bank ****1234', 'Sample Savings ****2333']",
+        "1314.00 for supp-7",
+    ]
+
+
 def test_readme_remote_example_runs(tmp_path):
     """Both halves of the wire, as the README shows them: HttpsCommander to a CommandAnswerer, in one process."""
     runs = _readme_tree(tmp_path)

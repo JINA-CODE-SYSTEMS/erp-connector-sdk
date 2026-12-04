@@ -91,9 +91,20 @@ def test_the_base_adapter_no_longer_names_the_platform():
     outside_the_sdk = sorted(
         m
         for m in imported
-        # ``collections``: ``read_records`` returns an ``Iterator``. Standard library.
+        # ``collections``: ``read_records`` returns an ``Iterator``; ``functools`` and ``warnings`` hold a
+        # connector's ``read_records`` to the 0.10.0 contract. Standard library.
         if m.split(".")[0]
-        not in {"erp_connector_sdk", "__future__", "abc", "collections", "inspect", "logging", "datetime"}
+        not in {
+            "erp_connector_sdk",
+            "__future__",
+            "abc",
+            "collections",
+            "functools",
+            "inspect",
+            "logging",
+            "datetime",
+            "warnings",
+        }
     )
     assert outside_the_sdk == [], f"erp_connector_sdk/adapter.py imports {outside_the_sdk}"
 

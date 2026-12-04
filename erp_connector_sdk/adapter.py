@@ -22,9 +22,11 @@ connector must hand to whatever hosts it goes through
 from __future__ import annotations
 
 import abc
+import functools
 import inspect
 import logging
-from collections.abc import Iterable, Iterator
+import warnings
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 
 from erp_connector_sdk._compat import (
@@ -43,9 +45,11 @@ from erp_connector_sdk.auth import AuthSession
 # Defined in :mod:`erp_connector_sdk.capabilities`, each with the reason it
 # exists. Imported here whole, as they always were beside the class that reads them.
 from erp_connector_sdk.capabilities import (  # noqa: F401 — the adapter's vocabulary
+    BOOKS_CURSOR,
     BOOKS_NO_LOOKUP,
     BOOKS_READ,
     BOOKS_TOMBSTONES,
+    BOOKS_TOTALS,
     BOOKS_WRITE,
     BRANCH_KEY,
     DISCOVERY,
@@ -58,6 +62,7 @@ from erp_connector_sdk.capabilities import (  # noqa: F401 — the adapter's voc
     MC,
     NORMALISE,
     POLL,
+    RECORD_STATUS_WB,
     SELLER_ADDR_PER_INVOICE,
     STATUS_WB,
 )
@@ -65,12 +70,18 @@ from erp_connector_sdk.host import version_recorder
 from erp_connector_sdk.hunt import HuntCapabilities
 from erp_connector_sdk.invoice import NormalisedInvoice
 from erp_connector_sdk.records import (
+    GROUP_BYS,
     REFUSED_UNSUPPORTED_KIND,
     BookRecord,
     ControlFacts,
     NotTypeable,
+    Period,
     RawRecord,
+    RecordChange,
+    RecordStatus,
+    RecordStream,
     RecordTombstone,
+    RecordTotal,
     TypedRecord,
     UnsupportedRecordKind,
     WriteKey,
@@ -86,6 +97,89 @@ from erp_connector_sdk.types import (
 from erp_connector_sdk.versions import SourceVersion
 
 logger = logging.getLogger(__name__)
+
+#: The release that stops taking ``read_records(kind, since=...)``.
+SINCE_REMOVED_IN = "0.11.0"
+_CURSOR = "cursor"
+
+
+def _takes_cursor(function: Any) -> bool:
+    """Whether *function* (a ``read_records``, unwrapped) takes the keyword ``cursor``."""
+    try:
+        return _CURSOR in inspect.signature(inspect.unwrap(function)).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _without_tombstones(items: Iterable[Any]) -> Iterator[RawRecord]:
+    """A read that is not a cursor read yields records only, as it did before 0.10.0."""
+    for item in items:
+        if not isinstance(item, RecordTombstone):
+            yield item
+
+
+def _reading(own: Callable[..., Any]) -> Callable[..., Any]:
+    """*own*, a subclass's ``read_records``, held to the 0.10.0 contract. See ``BaseERPAdapter.read_records``."""
+    takes_cursor = _takes_cursor(own)
+
+    @functools.wraps(own)
+    def read_records(  # type: ignore[no-untyped-def]
+        self: BaseERPAdapter, kind: str, since: datetime | None = None, *, cursor: str | None = None, **extra: Any
+    ):
+        # ``since`` may still come second by position, as it could in 0.9.0.
+        if since is not None and cursor is not None:
+            raise TypeError("read_records takes since or cursor, not both: a cursor read starts from its cursor")
+        # Reached through ``super()`` from a subclass's own read, this is not the call the caller
+        # made: that one warned already (or was a far side's relay, which warns nobody).
+        outermost = getattr(type(self).read_records, "__wrapped__", None) is own
+        if since is not None and outermost:
+            warnings.warn(
+                f"read_records(since=...) is deprecated and is removed in {SINCE_REMOVED_IN}: "
+                "read from a cursor (read_records(kind, cursor=...)) where the connector declares BOOKS_CURSOR",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        return _read(self, own, takes_cursor, kind, since, cursor, **extra)
+
+    read_records._books_read_contract = True  # type: ignore[attr-defined]
+    return read_records
+
+
+def _read(
+    adapter: BaseERPAdapter,
+    own: Callable[..., Any],
+    takes_cursor: bool,
+    kind: str,
+    since: datetime | None,
+    cursor: str | None,
+    **extra: Any,
+) -> Any:
+    # *extra*: a connector's own keywords beside the contract's (a position to resume a paused read
+    # from, say), passed through untouched.
+    if cursor is None:
+        result = own(adapter, kind, since=since, **extra) if since is not None else own(adapter, kind, **extra)
+        return result if isinstance(result, list) else _without_tombstones(result)
+    if not takes_cursor:
+        raise UnsupportedRecordKind(adapter.connector_type or type(adapter).__name__, kind, "read from a cursor")
+    result = own(adapter, kind, cursor=cursor, **extra)
+    if isinstance(result, RecordStream):
+        return result
+    overridden = type(adapter).tombstone_for is not BaseERPAdapter.tombstone_for
+    return RecordStream(kind, cursor, result, tombstone_for=adapter.tombstone_for if overridden else None)
+
+
+def read_without_warning(adapter: BaseERPAdapter, kind: str, since: datetime | None) -> Iterator[RawRecord]:
+    """A ``read_records(kind, since=...)`` asked by a far side for an older caller: it warns nobody.
+
+    The caller that passed ``since`` was warned where it called; the far side that relays
+    the read must not warn again. Not for a connector's or a host's own use.
+    """
+    method = type(adapter).read_records
+    own = getattr(method, "__wrapped__", None)
+    if own is None or since is None:
+        return adapter.read_records(kind) if since is None else method(adapter, kind, since=since)  # type: ignore[return-value]
+    return _read(adapter, own, _takes_cursor(own), kind, since, None)  # type: ignore[no-any-return]
+
 
 # ── BaseERPAdapter ABC ───────────────────────────────────
 
@@ -191,6 +285,12 @@ class BaseERPAdapter(abc.ABC):
     #: ``BOOKS_READ`` / ``BOOKS_WRITE``. ``None``: it states none. A class attribute,
     #: so a host reads it without an instance and ``describe_connector`` carries it.
     books_control_facts: ControlFacts | None = None
+    #: The record kinds :meth:`write_record_status` writes a status onto, declared with
+    #: ``RECORD_STATUS_WB`` (0.10.0). Usually ``supplier`` and ``voucher`` (a purchase voucher).
+    record_status_kinds: frozenset[str] = frozenset()
+    #: The voucher types (``records.TOTALS_KINDS``) :meth:`read_totals` answers, declared with
+    #: ``BOOKS_TOTALS`` (0.10.0).
+    books_totals_kinds: frozenset[str] = frozenset()
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Hold a subclass's ``authenticate`` to the connection id's one spelling.
@@ -201,6 +301,7 @@ class BaseERPAdapter(abc.ABC):
         neither (or both) is left exactly as written.
         """
         super().__init_subclass__(**kwargs)
+        cls._hold_read_records()
         own = cls.__dict__.get("authenticate")
         if not inspect.isfunction(own) or getattr(own, "_refuses_the_old_keyword", False):
             return
@@ -209,6 +310,12 @@ class BaseERPAdapter(abc.ABC):
             refuse_old_declaration(cls.__name__)
         if declared == CONNECTION_ID:
             cls.authenticate = refusing_the_old_keyword(own)  # type: ignore[method-assign]
+
+    @classmethod
+    def _hold_read_records(cls) -> None:
+        own = cls.__dict__.get("read_records")
+        if inspect.isfunction(own) and not getattr(own, "_books_read_contract", False):
+            cls.read_records = _reading(own)  # type: ignore[method-assign]
 
     # ── capability introspection ──────────────────────────
 
@@ -557,12 +664,34 @@ class BaseERPAdapter(abc.ABC):
         """Whether this connector writes typed *kind* records: the flag AND the declared kind."""
         return BOOKS_WRITE in self.capabilities and kind in self.books_write_kinds
 
-    def read_records(self, kind: str, *, since: datetime | None = None) -> Iterator[RawRecord]:
+    def reads_changes(self, kind: str) -> bool:
+        """Whether this connector reads *kind* from a cursor: ``BOOKS_CURSOR`` and a kind it reads."""
+        return BOOKS_CURSOR in self.capabilities and self.reads_records(kind)
+
+    def read_records(
+        self, kind: str, *, since: datetime | None = None, cursor: str | None = None
+    ) -> Iterator[RawRecord] | RecordStream:
         """Yield every *kind* record the ERP holds, each as the ERP's own record.
 
-        *since* narrows the read to records changed at or after that moment, for
-        an ERP that can say; a connector that cannot reads everything and says so
-        in its capability declaration. Nothing is mapped, guessed or dropped here.
+        Nothing is mapped, guessed or dropped here.
+
+        **From a cursor** (0.10.0, ``BOOKS_CURSOR``). ``read_records(kind, cursor=c)``
+        answers a :class:`~erp_connector_sdk.records.RecordStream`: the records changed
+        since *c* (``records.FROM_THE_START``, the empty string, reads the whole kind),
+        and, for a connector that declares ``BOOKS_TOMBSTONES``, a
+        :class:`~erp_connector_sdk.records.RecordTombstone` for each record the ERP
+        deleted, cancelled or voided. Once read to its end, ``next_cursor`` says where
+        the next read starts; the host keeps it with
+        :func:`erp_connector_sdk.books_cursor.commit` after it has dealt with every
+        record. A connector writes its read as a generator that ``return``-s the next
+        cursor; the base class wraps it. Asking a connector that reads no cursor raises
+        :class:`UnsupportedRecordKind`.
+
+        **Without one**, the read yields raw records only, never a tombstone, as before 0.10.0.
+
+        *since* is deprecated (0.10.0) and removed in 0.11.0: it narrowed the read to
+        records changed at or after that moment, for an ERP that could say, and many
+        could not. Passing it warns. A cursor read takes no *since*.
 
         The base class reads no kind: it raises :class:`UnsupportedRecordKind`.
         Ask :meth:`reads_records` first. (It raises rather than yielding nothing,
@@ -577,8 +706,11 @@ class BaseERPAdapter(abc.ABC):
         Pure, like :meth:`typed_record`: no I/O and no ``authenticate`` first. A host asks it of
         each raw record it reads; a record that has one left the books, and its
         :meth:`typed_record` raises ``NotTypeable`` as before. A connector declares
-        ``BOOKS_TOMBSTONES`` exactly when it overrides this. The base class sees none, and so
-        does a remote adapter until protocol 1.3 carries tombstones (0.10.0).
+        ``BOOKS_TOMBSTONES`` exactly when it overrides this (0.9.0). In a cursor read the base
+        class asks it of each raw record the connector yields and yields the tombstone in its
+        place (0.10.0); a deletion the ERP reports without the record is yielded by the
+        connector's read as a tombstone of its own. A remote adapter answers ``None``: its
+        tombstones arrive in a cursor read, over protocol 1.3.
         """
         return None
 
@@ -598,14 +730,20 @@ class BaseERPAdapter(abc.ABC):
         """
         raise UnsupportedRecordKind(self.connector_type or type(self).__name__, record.kind, "type")
 
-    def typed_records(self, records: Iterable[RawRecord]) -> Iterator[TypedRecord | NotTypeable]:
+    def typed_records(
+        self, records: Iterable[RawRecord] | Iterable[RecordChange]
+    ) -> Iterator[TypedRecord | NotTypeable | RecordTombstone]:
         """Each of *records* typed, in order.
 
         A record with no typed form is answered by its ``NotTypeable``, yielded, not
-        raised, so one cancelled transaction does not stop the rest.
+        raised, so one cancelled transaction does not stop the rest. A tombstone from a
+        cursor read (0.10.0) is yielded as it is, in its place.
         ``UnsupportedRecordKind`` is raised. A remote adapter sends them in batches.
         """
         for record in records:
+            if isinstance(record, RecordTombstone):
+                yield record
+                continue
             try:
                 yield self.typed_record(record)
             except NotTypeable as exc:
@@ -640,6 +778,65 @@ class BaseERPAdapter(abc.ABC):
             REFUSED_UNSUPPORTED_KIND,
             f"{self.connector_type or type(self).__name__} does not write {record.kind!r} records",
         )
+
+    # ── the purchase side: statuses and totals (0.10.0) ───
+
+    def writes_record_status(self, kind: str) -> bool:
+        """Whether this connector writes a status onto *kind* records: ``RECORD_STATUS_WB`` and the kind."""
+        return RECORD_STATUS_WB in self.capabilities and kind in self.record_status_kinds
+
+    def write_record_status(
+        self, kind: str, source_ref: str, status: RecordStatus, *, expected_revision: str | None = None
+    ) -> WriteResult:
+        """Write *status* onto the *kind* record whose id in this ERP is *source_ref*.
+
+        For a supplier, or a purchase voucher, that a host has checked. Every word written is
+        the host's (``status.label``, ``detail``, ``link``); the connector adds no marker of
+        its own and finds the record by its id, never by searching. Two writes to one
+        connection are never interleaved: a connector takes the host's lock
+        (:func:`erp_connector_sdk.host.lock`) where its ERP could lose one.
+        :meth:`write_status`, for a sales invoice, is unchanged.
+
+        Answers a :class:`~erp_connector_sdk.records.WriteResult`: ``ok`` with ``erp_id`` the
+        record's id (``created`` False) and its ``revision`` after the write where the ERP says;
+        else refused, ``REFUSED_BY_ERP`` (no such record, or the ERP said no) with the ERP's
+        reason in ``detail``. With *expected_revision* the connector first reads the record's
+        revision and refuses with ``REFUSED_CHANGED`` when it moved on: a host never writes its
+        verdict over a record it has not seen.
+
+        The base class writes nothing and answers ``REFUSED_UNSUPPORTED_KIND``.
+        """
+        logger.info(
+            "%s does not support RECORD_STATUS_WB — skipping write_record_status for %s %s.",
+            self.connector_type,
+            kind,
+            source_ref,
+        )
+        return WriteResult.refused(REFUSED_UNSUPPORTED_KIND, f"{self.connector_type} writes no status onto {kind}")
+
+    def totals_kinds(self) -> frozenset[str]:
+        """The voucher types :meth:`read_totals` answers; empty without ``BOOKS_TOTALS``."""
+        return self.books_totals_kinds if BOOKS_TOTALS in self.capabilities else frozenset()
+
+    def read_totals(self, kind: str, period: Period, group_by: str = "party") -> list[RecordTotal]:
+        """Per-party totals of the *kind* vouchers (a voucher type) dated in *period*, from the ERP's own report.
+
+        What a host compares with what it read, to know a read is complete: the ERP's
+        count and amounts, not a sum of the records this connector yielded. A party with
+        nothing in the period is left out. ``group_by`` is ``"party"``
+        (``records.GROUP_BY_PARTY``), the one grouping there is.
+
+        The base class answers no kind: it raises :class:`UnsupportedRecordKind`.
+        """
+        raise UnsupportedRecordKind(self.connector_type or type(self).__name__, kind, "total")
+
+
+def check_totals_request(adapter: BaseERPAdapter, kind: str, group_by: str) -> None:
+    """Refuse a totals request the connector cannot answer: a kind it does not total, a grouping nobody knows."""
+    if group_by not in GROUP_BYS:
+        raise ValueError(f"totals are grouped by one of {', '.join(GROUP_BYS)}, not {group_by!r}")
+    if kind not in adapter.totals_kinds():
+        raise UnsupportedRecordKind(adapter.connector_type or type(adapter).__name__, kind, "total")
 
 
 # ── The one way a host authenticates an adapter for a stored connection ──────

@@ -18,9 +18,9 @@ from erp_connector_sdk.agent_protocol import (
 
 def test_the_wire_protocol_is_one_definition():
     # What is on the wire, and in agents already installed: none of it may change by accident.
-    # 1.1 added commands and statuses, 1.2 one command; neither renamed or removed anything, so the
-    # major is still 1.
-    assert (PROTOCOL_VERSION, PROTOCOL_MAJOR, PROTOCOL_HEADER) == ("1.2", 1, "X-Agent-Protocol")
+    # 1.1 added commands and statuses, 1.2 one command, 1.3 three; none renamed or removed anything, so
+    # the major is still 1.
+    assert (PROTOCOL_VERSION, PROTOCOL_MAJOR, PROTOCOL_HEADER) == ("1.3", 1, "X-Agent-Protocol")
     assert [c.value for c in CommandType][:8] == [
         "health_check",
         "fetch_invoice",
@@ -41,8 +41,9 @@ def test_the_wire_protocol_is_one_definition():
         "bill_writer",
         "describe_connector",
     ]
-    assert [c.value for c in CommandType][16:] == ["type_records"]
-    assert list(agent_protocol.ADDED_IN) == ["1.0", "1.1", "1.2"]
+    assert [c.value for c in CommandType][16:17] == ["type_records"]
+    assert [c.value for c in CommandType][17:] == ["read_record_changes", "write_record_status", "read_totals"]
+    assert list(agent_protocol.ADDED_IN) == ["1.0", "1.1", "1.2", "1.3"]
     assert [c for added in agent_protocol.ADDED_IN.values() for c in added] == list(CommandType)
     assert [s.value for s in CommandStatus] == [
         "pending",

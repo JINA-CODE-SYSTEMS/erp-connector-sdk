@@ -79,24 +79,48 @@ code's kind is the ERP's own word for it. Nothing here names a country, a tax
 regime or an invoicing network: the shapes serve any product built on the
 connectors. The SDK's own tests hold that.
 
-VERSION 0. The shapes are being settled against two real ERPs. A field
+The purchase side (0.10.0)
+-------------------------
+A supplier carries its :class:`BankAccount` list, a payment its ``payee_account``,
+and a voucher may state its header totals (``net_amount``, ``tax_amount``,
+``gross_amount``, as on :class:`~erp_connector_sdk.bills.PurchaseVoucher`). A
+read can start from a cursor and end with the next one (:class:`RecordStream`),
+and in such a read a record the ERP deleted, cancelled or voided is a
+:class:`RecordTombstone`. A host writes a :class:`RecordStatus` onto a supplier or
+a purchase voucher, and asks for :class:`RecordTotal` rows to check that what it
+read is complete.
+
+A bank account's number is in the typed record whole, because a payment cannot be
+checked against less. Everywhere else (a ``repr``, a log line, an error's text) it
+is shown by its last four characters only (:func:`last_four`).
+
+VERSION 1. The shapes are being settled against two real ERPs. A field
 found missing there is added; ``extensions`` carries it until then.
 """
 
 from __future__ import annotations
 
 import datetime as _dt
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
+from erp_connector_sdk.agent_protocol import older_than
 from erp_connector_sdk.currency import currency_minor_units
 
 #: The shapes' version. Bumped when a field is added or its meaning changes.
-RECORDS_VERSION = 0
+RECORDS_VERSION = 1
 
 CUSTOMER = "customer"
 SUPPLIER = "supplier"
@@ -225,6 +249,76 @@ class Address(_Part):
         return self.lines[position - 1] if 0 < position <= len(self.lines) else ""
 
 
+def last_four(value: str | None) -> str:
+    """*value* as a log line or an error may show it: its last four characters after four asterisks.
+
+    Empty stays empty. A value of four characters or fewer is all asterisks: shown, its
+    last four would be the whole of it.
+    """
+    held = "".join(str(value or "").split())
+    if not held:
+        return ""
+    return "****" + held[-4:] if len(held) > 4 else "****"
+
+
+class BankAccount(_Part):
+    """An account a party is paid into, as the ERP holds it. The number is whole here.
+
+    ``iban`` and ``account_number`` are as the ERP stores them, spaces removed; neither is
+    checked against a scheme, because a connector reports and does not judge. ``routing_code``
+    is whatever the ERP keeps beside the number to reach the bank: a SWIFT/BIC, a sort code, a
+    routing number, a branch code. Its ``repr``, its ``str`` and the text of an error raised
+    while building it show the numbers by their last four characters only.
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    holder: str = Field(default="", description="The name the account is held in (the payee's name)")
+    institution: str = Field(default="", description="The bank, as the ERP names it")
+    country: str = Field(default="", description="A code or a name, whatever the ERP holds")
+    currency: str = ""
+    iban: str = ""
+    account_number: str = ""
+    routing_code: str = Field(default="", description="SWIFT/BIC, sort code, routing or branch code, as held")
+    source_ref: str = Field(default="", description="The account's own id in the ERP, when it has one")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _compact(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            data = dict(data)
+            for name in ("iban", "account_number"):
+                if isinstance(data.get(name), str):
+                    data[name] = "".join(data[name].split())
+        return data
+
+    @model_validator(mode="after")
+    def _names_an_account(self) -> BankAccount:
+        if not (self.iban or self.account_number):
+            raise ValueError("a bank account has an iban or an account_number")
+        return self
+
+    def masked(self) -> str:
+        """The account in words a log line may hold: the bank and the last four characters."""
+        number = last_four(self.iban or self.account_number)
+        return " ".join(part for part in (self.institution, number) if part)
+
+    def __repr__(self) -> str:
+        shown = {
+            "holder": self.holder,
+            "institution": self.institution,
+            "country": self.country,
+            "currency": self.currency,
+            "iban": last_four(self.iban),
+            "account_number": last_four(self.account_number),
+            "routing_code": self.routing_code,
+            "source_ref": self.source_ref,
+        }
+        return "BankAccount(" + ", ".join(f"{k}={v!r}" for k, v in shown.items() if v) + ")"
+
+    __str__ = __repr__
+
+
 class Contact(_Part):
     name: str = ""
     role: str = ""
@@ -274,12 +368,60 @@ class ItemLedgers(_Part):
 # ── the six typed shapes ─────────────────────────────────
 
 
-class _Record(BaseModel):
+# ── what a peer older than protocol 1.3 can read (0.10.0) ──
+
+#: The protocol that first carries the fields 0.10.0 added to shapes older peers already know.
+LATER_FIELDS_PROTOCOL = "1.3"
+#: The key of a serialisation context naming the protocol the reader of the output speaks.
+PEER_PROTOCOL = "peer_protocol"
+
+
+class _LaterFields(BaseModel):
+    """A shape that gained fields in 0.10.0, which a peer of 0.9.0 or older refuses (``extra="forbid"``).
+
+    Serialised, a field named in ``_later_fields`` is left out when it holds its default, so an
+    older peer reads what never used it; and left out whatever it holds when the serialisation
+    context names a peer older than protocol 1.3 (``{PEER_PROTOCOL: "1.2"}``): such a peer
+    cannot hold it. A reader of this SDK restores the default either way.
+    """
+
+    _later_fields: ClassVar[frozenset[str]] = frozenset()
+
+    @model_serializer(mode="wrap")
+    def _leave_later_fields_out(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo) -> Any:
+        data = handler(self)
+        if not isinstance(data, dict) or not self._later_fields:
+            return data
+        context = info.context if isinstance(info.context, dict) else {}
+        older = PEER_PROTOCOL in context and older_than(context[PEER_PROTOCOL], LATER_FIELDS_PROTOCOL)
+        fields = type(self).model_fields
+        for name in self._later_fields:
+            if name in data and (older or getattr(self, name) == fields[name].get_default(call_default_factory=True)):
+                del data[name]
+        return data
+
+    def later_fields_set(self) -> list[str]:
+        """The 0.10.0 fields this record holds away from their defaults: what a peer older than 1.3 would lose."""
+        fields = type(self).model_fields
+        return [
+            n
+            for n in sorted(self._later_fields)
+            if getattr(self, n) != fields[n].get_default(call_default_factory=True)
+        ]
+
+
+class _Record(_LaterFields):
     """What every typed record carries."""
+
+    _later_fields: ClassVar[frozenset[str]] = frozenset({"revision"})
 
     model_config = ConfigDict(extra="forbid")
 
     source_ref: str = Field(..., min_length=1, description="The id this record had in the ERP it came from")
+    revision: str = Field(
+        default="",
+        description="The ERP's own change counter for this record (0.10.0): comparable for one record only, opaque across records; empty when the ERP keeps none",
+    )
     extensions: dict[str, Any] = Field(
         default_factory=dict, description="Fields the shape does not know: carried, never dropped"
     )
@@ -303,9 +445,14 @@ class CustomerRecord(_Party):
 
 
 class SupplierRecord(_Party):
-    """A party the business buys from."""
+    """A party the business buys from, and the bank accounts it is paid into (0.10.0)."""
+
+    _later_fields: ClassVar[frozenset[str]] = frozenset({"revision", "bank_accounts"})
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     kind: Literal["supplier"] = "supplier"
+    bank_accounts: list[BankAccount] = Field(default_factory=list)
 
 
 class ItemRecord(_Record):
@@ -481,9 +628,9 @@ class VoucherLine(_Part):
     quantity: Decimal | None = None
     unit: str = ""
     unit_price: Decimal | None = None
-    amount: Decimal | None = None
+    amount: Decimal | None = Field(default=None, description="The line's net amount: tax is never in it")
     tax_code: str | None = Field(default=None, description="``source_ref`` of a tax_code record")
-    tax_amount: Decimal | None = None
+    tax_amount: Decimal | None = Field(default=None, description="The line's tax, beside ``amount``")
     extensions: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -497,7 +644,20 @@ class Posting(_Part):
 
 
 class VoucherRecord(_Record):
-    """Any posted transaction. Its ledger postings balance, to the currency's minor unit."""
+    """Any posted transaction. Its ledger postings balance, to the currency's minor unit.
+
+    The header totals (0.10.0) are what the ERP states for the whole document, in the
+    names :class:`~erp_connector_sdk.bills.PurchaseVoucher` uses: ``net_amount`` before
+    tax, ``tax_amount``, ``gross_amount`` with tax. ``None`` when the ERP states none; never
+    worked out here. A line's ``amount`` is always net of tax, and its tax is ``tax_amount``.
+    ``payee_account`` is the bank account a payment was made to, when the ERP records one.
+    """
+
+    _later_fields: ClassVar[frozenset[str]] = frozenset(
+        {"revision", "net_amount", "tax_amount", "gross_amount", "payee_account"}
+    )
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     kind: Literal["voucher"] = "voucher"
     voucher_type: VoucherType
@@ -508,6 +668,10 @@ class VoucherRecord(_Record):
     narration: str = ""
     lines: list[VoucherLine] = Field(default_factory=list)
     postings: list[Posting] = Field(..., description="At least two, and debits equal credits")
+    net_amount: Decimal | None = Field(default=None, description="The document's total before tax, as stated")
+    tax_amount: Decimal | None = Field(default=None, description="The document's tax, as stated")
+    gross_amount: Decimal | None = Field(default=None, description="Net plus tax, as stated")
+    payee_account: BankAccount | None = Field(default=None, description="Where a payment was paid to")
 
     @model_validator(mode="after")
     def _postings_balance(self) -> VoucherRecord:
@@ -569,6 +733,199 @@ class SalesReceiptRecord(_Record):
     invoice: str | None = Field(default=None, description="``source_ref`` of the voucher it was invoiced as")
 
 
+# ── the purchase side: cursors, tombstones, statuses, totals (0.10.0) ──
+
+#: The cursor a read starts from when nothing was read before: the whole of the kind.
+FROM_THE_START = ""
+
+#: Why a record left the books: the ERP deleted it, cancelled it or voided it, or it was posted
+#: and is not now (a journal entry reset to draft: it posts nothing until it is posted again).
+TombstoneReason = Literal["deleted", "cancelled", "voided", "unposted"]
+TOMBSTONE_REASONS: tuple[str, ...] = ("deleted", "cancelled", "voided", "unposted")
+
+
+class RecordTombstone(_LaterFields):
+    """A record the ERP no longer holds as part of its books (0.9.0).
+
+    A connector that declares ``BOOKS_TOMBSTONES`` answers one from ``tombstone_for`` for a
+    raw record it read that is deleted, cancelled, voided or unposted, so a host that stored
+    the record learns it is gone without reading a ``NotTypeable``'s sentence. ``seen_at`` is
+    when the connector saw it gone (UTC): the moment of its read, not of the deletion, which
+    few ERPs keep.
+    """
+
+    _later_fields: ClassVar[frozenset[str]] = frozenset({"revision"})
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: str = Field(..., description="One of KNOWN_KINDS")
+    source_ref: str = Field(..., min_length=1, description="The record's id in the ERP: its RawRecord's erp_id")
+    reason: TombstoneReason
+    seen_at: _dt.datetime
+    revision: str = Field(
+        default="",
+        description="The ERP's own change counter for this record (0.10.0): comparable for one record only, opaque across records; empty when the ERP keeps none",
+    )
+
+    @model_validator(mode="after")
+    def _known_kind(self) -> RecordTombstone:
+        if self.kind not in KNOWN_KINDS:
+            raise ValueError(f"unknown record kind {self.kind!r}; one of {', '.join(KNOWN_KINDS)}")
+        return self
+
+
+#: What a cursor read yields.
+RecordChange = RawRecord | RecordTombstone
+
+
+class RecordStream(Iterator[RecordChange]):
+    """A cursor read: the changed records of one kind, then where the next read starts.
+
+    *items* is what the connector yields: raw records and tombstones. A generator ends by
+    ``return``-ing the next cursor; anything else (or a generator that returns nothing)
+    leaves the cursor where it was, so the next read reads the same records again rather
+    than skip any. *tombstone_for*, when given, turns a raw record the connector read into
+    its tombstone (:meth:`~erp_connector_sdk.adapter.BaseERPAdapter.tombstone_for`).
+
+    ``next_cursor`` is known once the stream is read to its end, and asking before raises.
+    It is the host's to keep: :func:`erp_connector_sdk.books_cursor.commit` stores it
+    through the cursor-store port after the host has dealt with every record.
+    """
+
+    def __init__(
+        self,
+        kind: str,
+        cursor: str,
+        items: Iterable[RecordChange],
+        *,
+        tombstone_for: Callable[[RawRecord], RecordTombstone | None] | None = None,
+    ) -> None:
+        self.kind = kind
+        self.cursor = cursor
+        self._items = iter(items)
+        self._tombstone_for = tombstone_for
+        self._next: str | None = None
+        self._returned = False
+        self.done = False
+
+    def __iter__(self) -> RecordStream:
+        return self
+
+    def __next__(self) -> RecordChange:
+        if self.done:
+            raise StopIteration
+        try:
+            item = next(self._items)
+        except StopIteration as stop:
+            if stop.value is not None and not isinstance(stop.value, str):
+                raise TypeError(
+                    f"a cursor read returns its next cursor as text, not {type(stop.value).__name__}"
+                ) from None
+            self.done = True
+            self._returned = stop.value is not None
+            self._next = stop.value if stop.value is not None else self.cursor
+            # The cursor goes on to whoever reads this stream with ``yield from``: a connector
+            # whose read is its parent's, wrapped, ends where the parent's ended.
+            raise StopIteration(stop.value) from None
+        if isinstance(item, RawRecord) and self._tombstone_for is not None:
+            gone = self._tombstone_for(item)
+            if gone is not None:
+                return gone
+        return item
+
+    @property
+    def next_cursor(self) -> str:
+        """Where the next read of this kind starts. Raises until the stream is read to its end."""
+        if not self.done:
+            raise RuntimeError(f"read the {self.kind} stream to its end before asking where the next read starts")
+        return self._next if self._next is not None else self.cursor
+
+    @property
+    def complete(self) -> bool:
+        """Whether the read reached the end of what changed and said where the next one starts (0.10.0).
+
+        ``False`` when the connector stopped without a cursor: ``next_cursor`` is then where this
+        read started, and the next read reads the same records again. Raises until read to the end.
+        """
+        if not self.done:
+            raise RuntimeError(f"read the {self.kind} stream to its end before asking whether it is complete")
+        return self._returned
+
+
+#: How much a :class:`RecordStatus` matters, as the host judges it (0.10.0).
+StatusSeverity = Literal["info", "warning", "blocking"]
+STATUS_SEVERITIES: tuple[str, ...] = ("info", "warning", "blocking")
+
+
+class RecordStatus(BaseModel):
+    """A status a host writes onto a record of the books: a supplier, a purchase voucher.
+
+    Every word is the host's: the connector writes ``label`` (and ``detail`` and ``link``
+    where its ERP has room) and adds no marker of its own. ``code`` is the host's
+    machine-readable state, which a connector may store beside the label.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(..., min_length=1, description="The host's machine-readable state")
+    label: str = Field(default="", description="What a person in the ERP reads, as the host words it")
+    detail: str = ""
+    link: str = Field(default="", description="Where a person reads more, when the host has a page for it")
+    at: _dt.datetime
+    severity: StatusSeverity = Field(
+        default="info", description="How much it matters, the host's say: info, warning or blocking (0.10.0)"
+    )
+
+
+#: The one grouping :meth:`~erp_connector_sdk.adapter.BaseERPAdapter.read_totals` knows: per party.
+GROUP_BY_PARTY = "party"
+GROUP_BYS: tuple[str, ...] = (GROUP_BY_PARTY,)
+
+
+class Period(BaseModel):
+    """The days from ``start`` to ``end``, both included."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    start: _dt.date
+    end: _dt.date
+
+    @model_validator(mode="after")
+    def _in_order(self) -> Period:
+        if self.end < self.start:
+            raise ValueError(f"a period ends on or after it starts: {self.start} to {self.end}")
+        return self
+
+
+class RecordTotal(BaseModel):
+    """One party's total of one voucher type for a period, as the ERP's own report states it.
+
+    ``kind`` is a :class:`VoucherType` value (``purchase``, ``debit_note``, ...). ``party`` is
+    the ``source_ref`` of the supplier or customer, ``None`` for vouchers with none. An
+    amount, or the count, the report does not state is ``None``; never worked out here.
+    ``currency`` is the currency the report is in (most report in the company's own).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str
+    party: str | None
+    period: Period
+    count: int | None = Field(default=None, ge=0)
+    net: Decimal | None = None
+    tax: Decimal | None = None
+    gross: Decimal | None = None
+    currency: str = ""
+
+    @model_validator(mode="after")
+    def _states_an_amount(self) -> RecordTotal:
+        if self.kind not in TOTALS_KINDS:
+            raise ValueError(f"totals are of a voucher type; {self.kind!r} is not one of {', '.join(TOTALS_KINDS)}")
+        if self.net is None and self.gross is None:
+            raise ValueError("a total states its net or its gross amount")
+        return self
+
+
 #: Any one of the six typed records.
 BookRecord = CustomerRecord | SupplierRecord | ItemRecord | LedgerRecord | TaxCodeRecord | VoucherRecord
 
@@ -583,6 +940,9 @@ RECORD_SHAPES: dict[str, type[_Record]] = {
 }
 
 
+#: The kinds totals are asked for: the voucher types (0.10.0).
+TOTALS_KINDS: tuple[str, ...] = tuple(t.value for t in VoucherType)
+
 #: A document beside the books, of :data:`DOCUMENT_KINDS` (0.9.0).
 DocumentRecord = SalesReceiptRecord
 
@@ -591,36 +951,6 @@ TypedRecord = BookRecord | DocumentRecord
 
 #: kind -> its typed shape, for the kinds beside the books.
 DOCUMENT_SHAPES: dict[str, type[_Record]] = {SALES_RECEIPT: SalesReceiptRecord}
-
-
-#: Why a record left the books: the ERP deleted it, cancelled it or voided it, or it was posted
-#: and is not now (a journal entry reset to draft: it posts nothing until it is posted again).
-TombstoneReason = Literal["deleted", "cancelled", "voided", "unposted"]
-TOMBSTONE_REASONS: tuple[str, ...] = ("deleted", "cancelled", "voided", "unposted")
-
-
-class RecordTombstone(BaseModel):
-    """A record the ERP no longer holds as part of its books (0.9.0).
-
-    A connector that declares ``BOOKS_TOMBSTONES`` answers one from ``tombstone_for`` for a
-    raw record it read that is deleted, cancelled, voided or unposted, so a host that stored
-    the record learns it is gone without reading a ``NotTypeable``'s sentence. ``seen_at`` is
-    when the connector saw it gone (UTC): the moment of its read, not of the deletion, which
-    few ERPs keep.
-    """
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    kind: str = Field(..., description="One of KNOWN_KINDS")
-    source_ref: str = Field(..., min_length=1, description="The record's id in the ERP: its RawRecord's erp_id")
-    reason: TombstoneReason
-    seen_at: _dt.datetime
-
-    @model_validator(mode="after")
-    def _known_kind(self) -> RecordTombstone:
-        if self.kind not in KNOWN_KINDS:
-            raise ValueError(f"unknown record kind {self.kind!r}; one of {', '.join(KNOWN_KINDS)}")
-        return self
 
 
 def parse_record(data: dict[str, Any]) -> BookRecord:
@@ -681,10 +1011,14 @@ class RecordRef(_Part):
 REFUSED_UNSUPPORTED_KIND = "unsupported_kind"
 REFUSED_MISSING_DEPENDENCY = "missing_dependency"
 REFUSED_BY_ERP = "refused_by_erp"
+#: A status write named the revision it was written against, and the record has moved on since (0.10.0).
+REFUSED_CHANGED = "changed"
 
 
-class WriteResult(BaseModel):
+class WriteResult(_LaterFields):
     """What a write answered: the id the target ERP gave the record, or why it was refused."""
+
+    _later_fields: ClassVar[frozenset[str]] = frozenset({"revision"})
 
     model_config = ConfigDict(extra="forbid")
 
@@ -694,6 +1028,7 @@ class WriteResult(BaseModel):
     reason: str | None = Field(default=None, description="One of the REFUSED_* codes when not ok")
     detail: str = ""
     missing: list[RecordRef] = Field(default_factory=list, description="The records this one needs first")
+    revision: str = Field(default="", description="The record's revision after the write, when the ERP says (0.10.0)")
 
     @model_validator(mode="after")
     def _consistent(self) -> WriteResult:
@@ -706,9 +1041,14 @@ class WriteResult(BaseModel):
         return self
 
     @classmethod
-    def written(cls, erp_id: str, *, created: bool = True) -> WriteResult:
+    def written(cls, erp_id: str, *, created: bool = True, revision: str = "") -> WriteResult:
         """The record is in the ERP under *erp_id*. ``created=False``: it already was."""
-        return cls(ok=True, erp_id=erp_id, created=created)
+        return cls(ok=True, erp_id=erp_id, created=created, revision=revision)
+
+    @classmethod
+    def changed(cls, revision: str, expected: str) -> WriteResult:
+        """Refused: the record is at *revision*, not the *expected* one the write was made against."""
+        return cls(ok=False, reason=REFUSED_CHANGED, detail=f"the record is at revision {revision!r}, not {expected!r}")
 
     @classmethod
     def refused(cls, reason: str, detail: str = "") -> WriteResult:
@@ -725,6 +1065,22 @@ class WriteResult(BaseModel):
 
 __all__ = [
     "CUSTOMER",
+    "FROM_THE_START",
+    "GROUP_BYS",
+    "GROUP_BY_PARTY",
+    "LATER_FIELDS_PROTOCOL",
+    "PEER_PROTOCOL",
+    "REFUSED_CHANGED",
+    "STATUS_SEVERITIES",
+    "StatusSeverity",
+    "TOTALS_KINDS",
+    "BankAccount",
+    "Period",
+    "RecordChange",
+    "RecordStatus",
+    "RecordStream",
+    "RecordTotal",
+    "last_four",
     "DOCUMENT_KINDS",
     "DOCUMENT_SHAPES",
     "ITEM",

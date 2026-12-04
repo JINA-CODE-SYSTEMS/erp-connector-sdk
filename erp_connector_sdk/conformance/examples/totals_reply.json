@@ -1,0 +1,24 @@
+{
+  "totals": [
+    {
+      "kind": "purchase",
+      "party": "supp-7",
+      "period": {"start": "2026-11-01", "end": "2026-11-30"},
+      "count": 3,
+      "net": "1095.00",
+      "tax": "219.00",
+      "gross": "1314.00",
+      "currency": "EUR"
+    },
+    {
+      "kind": "purchase",
+      "party": "supp-12",
+      "period": {"start": "2026-11-01", "end": "2026-11-30"},
+      "count": 1,
+      "net": "80.00",
+      "tax": null,
+      "gross": "80.00",
+      "currency": "EUR"
+    }
+  ]
+}

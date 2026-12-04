@@ -3,6 +3,98 @@
 Every release is a tag, `v<version>`, and a tag is never moved. What a version
 number promises is in the README, under *What a version number promises*.
 
+## 0.10.0
+
+The purchase side of the books: a read from a cursor, with tombstones; supplier bank
+accounts; a status on a supplier or a purchase voucher; and per-party totals. Every
+change is an addition, and protocol 1.3 adds three commands.
+
+### Older peers (0.9.0 and before, protocol 1.2)
+
+- **Nothing an older peer refuses goes to it.** The fields 0.10.0 added to shapes a 0.9.0 peer
+  already knows (`revision` on a typed record, a tombstone and a `WriteResult`;
+  `SupplierRecord.bank_accounts`; a voucher's header totals and `payee_account`) are left out of
+  what `wire.dump` writes when they hold their defaults, and always for a peer older than 1.3.
+  A caller states its protocol in the payload field `caller_protocol`
+  (`agent_protocol.CALLER_PROTOCOL_FIELD`); a far side answers a caller that states none in
+  1.2 shapes. A remote adapter asks the far side's protocol (`far_protocol()`) before
+  `write_record`: to an older one a source record's `revision` is dropped, and a record holding
+  bank accounts or header totals is refused `unsupported_kind` by name rather than written in part.
+- **No input in a wire error.** Every wire envelope hides its input in a validation error, so a
+  `bad_request` never quotes a record, nor the bank account number inside one.
+- `read_records(kind, since)` takes `since` by position again, as 0.9.0 did.
+
+### Added
+
+- **Cursor reads.** `read_records(kind, cursor=...)` answers a `records.RecordStream` of
+  the records changed since the cursor (`records.FROM_THE_START` reads the whole kind) and,
+  read to its end, `next_cursor`. A connector writes its read as a generator that
+  `return`s the next cursor; the base class wraps it (also for a subclass that overrides
+  `read_records`). `books_cursor.stored` and `books_cursor.commit` keep the position per
+  connection and kind in the cursor-store port, as one merge under the store's lock on the
+  connection; a commit moves the cursor only on from where its read started, so an
+  overlapping, slower read never moves it back. `reads_changes(kind)` asks.
+  `RecordStream.complete` says whether the read reached the end of what changed: one that
+  stopped without a cursor is not, and keeps its place; `books_cursor.commit` stores nothing for
+  it and answers `False`. A cursor returned as anything but text raises `TypeError`. The stream
+  ends with its cursor as `StopIteration`'s value, so a connector whose read is its parent's
+  (`next = yield from super().read_records(kind, cursor=c)`) ends where the parent ended.
+  `since` warns once, from the call the caller made, never again from a parent's read.
+  Flag `BOOKS_CURSOR`.
+- **Revision.** `revision` on every typed record and on `RecordTombstone`: the ERP's own
+  change counter for the record, comparable for one record only, empty where the ERP keeps
+  none.
+- **Tombstones in a cursor read.** `records.RecordTombstone` (0.9.0) travels in a cursor
+  read: the base class asks the
+  connector's `tombstone_for(raw)` of each record and yields the tombstone in its place;
+  a deletion the ERP reports without its record is yielded by the read itself. A read
+  without a cursor yields records only, as before. `typed_records` passes a tombstone
+  through. Flag `BOOKS_TOMBSTONES`, as in 0.9.0.
+- **Bank accounts.** `records.BankAccount` (holder, institution, country, currency,
+  iban, account_number, routing_code, source_ref); `SupplierRecord.bank_accounts`; and
+  `VoucherRecord.payee_account`, the account a payment was made to, named as on
+  `bills.PurchaseVoucher`. The number is whole in the record; `repr`, `str`, `masked()` and
+  the text of a validation error show the last four characters only (`records.last_four`).
+  `SupplierRecord` and `VoucherRecord` no longer repeat an input in a validation error.
+- **Header totals.** `VoucherRecord.net_amount`, `tax_amount` and `gross_amount`,
+  optional, as the ERP states them. `VoucherLine.amount` is documented as net of tax.
+- **Record status.** `records.RecordStatus(code, label, detail, link, at, severity)`
+  (`severity` one of `info`, `warning`, `blocking`) and
+  `write_record_status(kind, source_ref, status, *, expected_revision=None) -> WriteResult`,
+  with `record_status_kinds` and `writes_record_status(kind)`. A written status answers
+  `ok` with the record's `revision` after the write (`WriteResult.revision`, new); a record
+  that moved on past `expected_revision` is refused `REFUSED_CHANGED` (`changed`). The words
+  are the host's. Flag `RECORD_STATUS_WB`.
+  `StatusPayload` gained an optional `link`; `write_status` is unchanged.
+- **Totals.** `read_totals(kind, period, group_by="party") -> list[records.RecordTotal]`,
+  `records.Period`, `records.TOTALS_KINDS` (the voucher types), `records.GROUP_BY_PARTY`,
+  with `books_totals_kinds` and `totals_kinds()`, and `adapter.check_totals_request`.
+  Flag `BOOKS_TOTALS`.
+- **The gate.** Three BASELINE checks, each holding a flag and its method together in both
+  directions: `books_cursor` (and only with `BOOKS_READ`), `record_status_writeback` and
+  `books_totals` (each with its kinds). 0.9.0's `books_tombstones` is unchanged. A remote
+  adapter passes all four: its far side's connector is held to them where it runs.
+- **The wire, protocol 1.3.** Commands `read_record_changes` (paged; entries are records
+  and tombstones in the order read; the last page carries `next_cursor` and `complete`),
+  `write_record_status` (with `expected_revision`; answers a `WriteResult`; a failure that does not
+  say whether the status was written raises, as `write_record` does) and `read_totals` (the far side
+  checks the request first; a connector's own error is its own, logged, never `bad_request`), with their shapes in `wire`.
+  `describe_connector` carries `record_status_kinds` and `books_totals_kinds`. A cursor read
+  is its own command because a 1.2 far side ignores a field it does not know and would
+  have answered a whole read as a success: a 1.2 far side answers these `unsupported`, and
+  the remote adapter raises `UnsupportedRecordKind` (or refuses a status `REFUSED_UNSUPPORTED_KIND`),
+  saying the far side is older than 1.3.
+- **Examples.** `conformance.examples`: a purchase bill, a payment with its payee account,
+  a supplier with two bank accounts, a tombstone and a totals reply, as JSON, with
+  `example(name)` to build each.
+- `records.RECORDS_VERSION` is 1.
+
+### Deprecated, removed in 0.11.0
+
+- `read_records(kind, since=...)`: read from a cursor. Passing `since` warns with a
+  `DeprecationWarning` pointing at the caller's line; a connector's own `since` parameter is
+  still handed the value. A far side relaying a 1.1 caller's `since` does not warn again.
+
 ## 0.9.0
 
 A kind beside the books, the sales receipt; a record that left the books, the tombstone; and

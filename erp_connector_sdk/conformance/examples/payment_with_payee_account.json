@@ -1,0 +1,25 @@
+{
+  "kind": "voucher",
+  "source_ref": "pay-3105",
+  "revision": "3110",
+  "voucher_type": "payment",
+  "date": "2026-11-28",
+  "number": "PAY/3105",
+  "party": "supp-7",
+  "currency": "EUR",
+  "narration": "Settles INV-88017",
+  "postings": [
+    {"ledger": "supp-7", "side": "debit", "amount": "438.00"},
+    {"ledger": "led-bank", "side": "credit", "amount": "438.00"}
+  ],
+  "gross_amount": "438.00",
+  "payee_account": {
+    "holder": "Northwind Traders",
+    "institution": "Example Bank",
+    "country": "XX",
+    "currency": "EUR",
+    "iban": "XX12EXMP00000000001234",
+    "routing_code": "EXMPXX00",
+    "source_ref": "bank-7-1"
+  }
+}

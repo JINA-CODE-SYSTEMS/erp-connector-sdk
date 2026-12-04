@@ -1,0 +1,28 @@
+{
+  "kind": "supplier",
+  "source_ref": "supp-7",
+  "revision": "61",
+  "name": "Northwind Traders",
+  "code": "V-0007",
+  "currency": "EUR",
+  "bank_accounts": [
+    {
+      "holder": "Northwind Traders",
+      "institution": "Example Bank",
+      "country": "XX",
+      "currency": "EUR",
+      "iban": "XX12EXMP00000000001234",
+      "routing_code": "EXMPXX00",
+      "source_ref": "bank-7-1"
+    },
+    {
+      "holder": "Northwind Traders",
+      "institution": "Sample Savings",
+      "country": "XX",
+      "currency": "USD",
+      "account_number": "000111222333",
+      "routing_code": "000000001",
+      "source_ref": "bank-7-2"
+    }
+  ]
+}

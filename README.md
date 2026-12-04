@@ -57,6 +57,12 @@ can do better:
   `BOOKS_WRITE` with `books_write_kinds`, and either one with
   `books_control_facts`. See `erp_connector_sdk.records`, and
   [Whole books](#whole-books-reading-typing-and-control-facts) below.
+- The purchase side (0.10.0): `read_records(kind, cursor=...)` reads what changed
+  since a cursor and says where the next read starts; `tombstone_for(raw)` names a
+  record the ERP deleted, cancelled or voided; `write_record_status(kind,
+  source_ref, status)` writes a host's status onto a supplier or a purchase
+  voucher; `read_totals(kind, period)` answers the ERP's own per-party totals. See
+  [The purchase side](#the-purchase-side-changes-bank-accounts-statuses-and-totals).
 
 The flags, in one line each:
 
@@ -73,6 +79,9 @@ The flags, in one line each:
 | `INBOUND_WRITE` | writes received bills into its ERP instead of reading invoices (`erp_connector_sdk.bills`) |
 | `BOOKS_READ`, `BOOKS_WRITE`, `BOOKS_NO_LOOKUP` | reads, or writes, whole books; cannot find a record it already wrote |
 | `BOOKS_TOMBSTONES` | answers a record it read that left the books as a `RecordTombstone` (`tombstone_for`) |
+| `BOOKS_CURSOR` | reads a kind from a cursor (its `read_records` takes `cursor`); a tombstone takes a record's place there |
+| `RECORD_STATUS_WB` | writes a status onto a supplier or a purchase voucher (overrides `write_record_status`, names `record_status_kinds`) |
+| `BOOKS_TOTALS` | answers per-party totals of a voucher type for a period (overrides `read_totals`, names `books_totals_kinds`) |
 
 **Typing and control facts.** A read returns the ERP's own record, raw. Typing
 it is a separate step the same connector answers: `typed_record(raw)` is pure (no
@@ -538,7 +547,89 @@ answers `tombstone_for(record)` with a `RecordTombstone` (`kind`, `source_ref`,
 `reason`, `seen_at`) for such a record, so a host that stored it learns it is
 gone without reading a `NotTypeable`'s sentence. Ask it of each raw record
 before typing it; `typed_record` still raises `NotTypeable` for one. It is
-pure, and a remote adapter answers `None` until protocol 1.3 (0.10.0).
+pure. A remote adapter answers `None`: its tombstones arrive in a cursor read
+(0.10.0, below).
+
+## The purchase side: changes, bank accounts, statuses and totals
+
+From 0.10.0 a host can read the buying half of the books as fully as the selling
+half, and check that what it read is complete.
+
+- **A cursor read.** `read_records(kind, cursor=c)` answers a `RecordStream`: the
+  records changed since `c` (`records.FROM_THE_START`, the empty string, reads the
+  whole kind) and, read to its end, `next_cursor`. The host keeps the cursor with
+  `books_cursor.commit(connection_id, stream)`, through the cursor-store port, once
+  it has dealt with every record; a commit moves the cursor only on from where its
+  read started, so of two overlapping reads the slower never moves it back. A
+  connector writes its read as a generator that `return`s the next cursor. A read
+  without a cursor is as before. `read_records(kind, since=...)` still works and
+  warns: it is removed in 0.11.0. `stream.complete` says whether the read reached
+  the end of what changed; a read that stopped short keeps its cursor.
+- **A revision on every record.** Every typed record and every tombstone carries
+  `revision`, the ERP's own change counter for that record (Tally's alteration id,
+  Zoho's time of change): comparable for one record, opaque across records, empty
+  where the ERP keeps none.
+- **Tombstones.** In a cursor read, a record the ERP deleted, cancelled or voided
+  is a `RecordTombstone(kind, source_ref, reason, seen_at)`, `reason` one of
+  `deleted`, `cancelled`, `voided`, `unposted`, in its place among the records, not a record
+  whose typing raises `NotTypeable`. `typed_records` passes a tombstone through.
+- **Bank accounts.** `SupplierRecord.bank_accounts` is a list of `BankAccount`
+  (holder, institution, country, currency, iban, account_number, routing_code,
+  source_ref), and a payment voucher's `payee_account` is the one it was paid to,
+  in the names `bills.PurchaseVoucher` uses. The number is whole in the typed
+  record. A `repr`, a log line and an error's text show it by its last four
+  characters only (`records.last_four`).
+- **Header totals.** A voucher may state `net_amount`, `tax_amount` and
+  `gross_amount`, as the ERP states them for the whole document. A line's
+  `amount` is always net of tax; its tax is the line's `tax_amount`.
+- **A status on a record.** `write_record_status(kind, source_ref, RecordStatus(code,
+  label, detail, link, at, severity), expected_revision=None)` writes the host's words
+  onto the record whose id in the ERP is `source_ref`, and answers a `WriteResult`:
+  `ok` with the record's `revision` after the write, or refused with a reason. With
+  `expected_revision`, a record that moved on since the host read it is refused
+  `changed`, never written over. The connector adds no words of its own. `write_status`, for a sales invoice, is unchanged; its
+  `StatusPayload` gained an optional `link`.
+- **Totals.** `read_totals(kind, period, group_by="party")` answers a list of
+  `RecordTotal(kind, party, period, count, net, tax, gross, currency)` from the
+  ERP's own report, `kind` a voucher type (`purchase`, `debit_note`, ...). A figure
+  the report does not state is `None`, never worked out.
+
+Each comes with its flag, and the gate holds each flag and its method to each
+other in both directions. `erp_connector_sdk.conformance.examples` holds one
+example of each shape as JSON: a purchase bill, a payment with its payee account,
+a supplier with two bank accounts, a tombstone and a totals reply.
+
+<!-- run: purchases -->
+```python
+from datetime import UTC, datetime
+
+from erp_connector_sdk import books_cursor
+from erp_connector_sdk.conformance.examples import example
+from erp_connector_sdk.records import FROM_THE_START, RawRecord, RecordStream, RecordTombstone
+
+seen = datetime(2026, 12, 1, tzinfo=UTC)
+
+
+def changes_since(cursor):
+    # What a connector's cursor read is: a generator that yields the changes and returns the next cursor.
+    yield RawRecord(kind="voucher", source_connector="plainbooks", erp_id="bill-2201", fetched_at=seen)
+    yield RecordTombstone(kind="voucher", source_ref="bill-2188", reason="cancelled", seen_at=seen)
+    return "17"
+
+
+stream = RecordStream("voucher", books_cursor.stored("connection-1", "voucher"), changes_since(FROM_THE_START))
+for change in stream:
+    if isinstance(change, RecordTombstone):
+        print("gone:", change.source_ref)
+    else:
+        print("changed:", change.erp_id)
+kept = books_cursor.commit("connection-1", stream)
+print("kept:", kept, "next read from", books_cursor.stored("connection-1", "voucher"))
+
+supplier = example("supplier_with_two_bank_accounts")
+print(supplier.name, [account.masked() for account in supplier.bank_accounts])
+print(example("totals_reply").totals[0].gross, "for", example("totals_reply").totals[0].party)
+```
 
 ## Trying the examples with no Plainbooks
 
@@ -724,9 +815,11 @@ Against a real far side the host's half is the same, with
 no `session`. The host's code does not change between an in-process adapter
 and a remote one, and only the base URL changes between a gateway in front of
 several agents and an agent reached directly. Each call is a command of the
-wire protocol (`erp_connector_sdk.agent_protocol`, version 1.2), with the shapes
+wire protocol (`erp_connector_sdk.agent_protocol`, version 1.3), with the shapes
 in `erp_connector_sdk.wire`: whole books are read in pages, typed in batches by
-the far side's connector and written one record at a time; a skipped poll is
+the far side's connector and written one record at a time; a cursor read, a
+record status and totals are commands of their own (1.3), which a 1.2 far side
+answers `unsupported`, never with a wrong success; a skipped poll is
 raised again as `PollSkipped`; a bill writer is `adapter.bill_writer()`. ERP
 credentials never cross the wire: the far side keeps its own.
 
@@ -845,8 +938,8 @@ host.reset_metric_emitter()
 | --- | --- | --- |
 | `install_version_recorder` | keep the ERP version a connection reports, to show it or choose a mapping by it | kept nowhere |
 | `install_cache` | one cache every worker shares, so a token one worker fetched is not fetched again by the next | a dict in this process |
-| `install_cursor_store` | keep each connection's sync cursors, so a restart does not read everything again | held in this process |
-| `install_lock_factory` | a lock across processes: one token refresh, one poll per connection at a time | a lock in this process |
+| `install_cursor_store` | keep each connection's sync cursors and cursor-read positions (`books_cursor`), so a restart does not read everything again | held in this process |
+| `install_lock_factory` | a lock across processes: one token refresh, one poll, one status write per connection at a time | a lock in this process |
 | `install_config_reader` | the host's own settings, one value for every connection (a timeout, a switch that keeps a sandbox off the network) | every value its default |
 | `install_connection_setting_reader` | a setting stored per connection that only its connector understands (the custom field it writes a status into) | every value its default |
 | `install_connection_finder` | hand a connector its stored connection, so it can rotate a token and save it | no stored connections |
@@ -880,11 +973,11 @@ database is down does not turn a successful ERP call into a failure.
 Installs are from git tags; there is no package registry.
 
 ```
-pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.9.0"
+pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.10.0"
 ```
 
 An application pins a tag exactly. A library that depends on the SDK declares
-a version range, e.g. `erp-connector-sdk>=0.8,<0.9`.
+a version range, e.g. `erp-connector-sdk>=0.10,<0.11`.
 
 Optional extras: `cassettes` (recorded HTTP fixtures, through vcrpy) and
 `countries` (reading a country out of free text, through pycountry).
@@ -905,6 +998,16 @@ Before 1.0:
   without deprecation warnings on 0.N also runs on 0.N+1.
 
 From 1.0 the usual rule applies: only a major release breaks anything.
+
+### Names on their way out
+
+| Name | Use instead | Kept until |
+| --- | --- | --- |
+| `read_records(kind, since=...)` | `read_records(kind, cursor=...)`, where the connector declares `BOOKS_CURSOR` | 0.11.0 |
+
+Passing `since` warns with a `DeprecationWarning` that names `cursor` and 0.11.0, pointing at
+the line that passed it. A connector's own `read_records` may keep its `since` parameter
+until then; it is still handed the value.
 
 ### Names that are gone
 

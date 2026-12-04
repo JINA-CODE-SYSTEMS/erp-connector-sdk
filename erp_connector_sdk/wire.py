@@ -17,6 +17,9 @@ answer fewer fields, a newer one more.
 from __future__ import annotations
 
 import datetime as _dt
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -25,11 +28,16 @@ from erp_connector_sdk.agent_protocol import PROTOCOL_VERSION, CommandStatus
 from erp_connector_sdk.bills import ExistingVendor, PurchaseVoucher
 from erp_connector_sdk.invoice import NormalisedInvoice
 from erp_connector_sdk.records import (
+    PEER_PROTOCOL,
     Address,
     CustomerRecord,
     ItemRecord,
     LedgerRecord,
+    Period,
     RawRecord,
+    RecordStatus,
+    RecordTombstone,
+    RecordTotal,
     SalesReceiptRecord,
     SupplierRecord,
     TaxCodeRecord,
@@ -45,13 +53,35 @@ DEFAULT_PAGE_SIZE = 200
 MAX_PAGE_SIZE = 1000
 
 
-def dump(model: BaseModel) -> dict[str, Any]:
-    """*model* as plain JSON values: ``Decimal`` as exact text, dates as ISO 8601."""
-    return model.model_dump(mode="json")
+#: The protocol the reader of what :func:`dump` writes speaks, where it is known (0.10.0).
+_PEER: ContextVar[str | None] = ContextVar("erp_connector_sdk_wire_peer", default=None)
+
+
+@contextmanager
+def answering(peer: str | None) -> Iterator[None]:
+    """Within it, :func:`dump` writes for a reader that speaks *peer* (``None``: this SDK's own protocol)."""
+    token = _PEER.set(peer)
+    try:
+        yield
+    finally:
+        _PEER.reset(token)
+
+
+def dump(model: BaseModel, *, peer: str | None = None) -> dict[str, Any]:
+    """*model* as plain JSON values: ``Decimal`` as exact text, dates as ISO 8601.
+
+    A field 0.10.0 added to a shape an older peer knows is left out when it holds its default,
+    and always when *peer* (or the peer :func:`answering` names) is older than protocol 1.3,
+    which would refuse it (:class:`erp_connector_sdk.records._LaterFields`).
+    """
+    reader = peer if peer is not None else _PEER.get()
+    context = {PEER_PROTOCOL: reader} if reader is not None else None
+    return model.model_dump(mode="json", context=context)
 
 
 class _Envelope(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    # An error never quotes what it read: a record inside may hold a bank account number (0.10.0).
+    model_config = ConfigDict(extra="ignore", hide_input_in_errors=True)
 
 
 # ── the HTTP body around a command and its answer ─────────
@@ -147,6 +177,10 @@ class ConnectorDescription(_Envelope):
     #: states none or the far side is older. Kept as JSON of any shape here and read only when a caller
     #: asks (``RemoteAdapter.control_facts``), so facts this SDK cannot read never break a description.
     control_facts: Any = None
+    #: The kinds the connector writes a status onto, and the voucher types it totals (1.3). Empty
+    #: from an older far side.
+    record_status_kinds: list[str] = Field(default_factory=list)
+    books_totals_kinds: list[str] = Field(default_factory=list)
 
 
 class DescribeRequest(_Envelope):
@@ -199,6 +233,82 @@ class ReadRecordsPage(_Envelope):
     kind: str
     records: list[RawRecord] = Field(default_factory=list)
     next_page_token: str | None = None
+
+
+# ── read_record_changes (1.3, paged) ──────────────────────
+
+
+class ReadRecordChangesRequest(_Envelope):
+    """The first page names ``kind`` and ``cursor``; every later page names only the token it was given."""
+
+    kind: str
+    cursor: str = ""
+    page_token: str | None = None
+    page_size: int = Field(default=DEFAULT_PAGE_SIZE, ge=1)
+
+
+class ChangeEntry(_Envelope):
+    """One entry of a cursor read: a record that changed, or the tombstone of one that left the books."""
+
+    record: RawRecord | None = None
+    tombstone: RecordTombstone | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> ChangeEntry:
+        if (self.record is None) == (self.tombstone is None):
+            raise ValueError("a change entry is a record or a tombstone, exactly one")
+        return self
+
+    @classmethod
+    def of(cls, change: RawRecord | RecordTombstone) -> ChangeEntry:
+        return cls(tombstone=change) if isinstance(change, RecordTombstone) else cls(record=change)
+
+    def change(self) -> RawRecord | RecordTombstone:
+        return self.record if self.record is not None else self.tombstone  # type: ignore[return-value]
+
+
+class ReadRecordChangesPage(_Envelope):
+    """One page, its entries in the order the connector read them. The last page (``next_page_token``
+    ``None``) carries ``next_cursor``, where the next read starts; no other page does."""
+
+    kind: str
+    entries: list[ChangeEntry] = Field(default_factory=list)
+    next_page_token: str | None = None
+    next_cursor: str | None = None
+    #: On the last page: whether the read reached the end of what changed (``RecordStream.complete``).
+    complete: bool | None = None
+
+    @model_validator(mode="after")
+    def _cursor_on_the_last_page(self) -> ReadRecordChangesPage:
+        if self.next_page_token is None and self.next_cursor is None:
+            raise ValueError("the last page of a cursor read says where the next read starts")
+        if self.next_page_token is not None and self.next_cursor is not None:
+            raise ValueError("only the last page of a cursor read carries the next cursor")
+        return self
+
+
+# ── write_record_status, read_totals (1.3) ────────────────
+
+
+class WriteRecordStatusRequest(_Envelope):
+    kind: str
+    source_ref: str = Field(..., min_length=1)
+    status: RecordStatus
+    expected_revision: str | None = None
+
+
+class WriteRecordStatusResponse(_Envelope):
+    result: WriteResult
+
+
+class ReadTotalsRequest(_Envelope):
+    kind: str
+    period: Period
+    group_by: str = "party"
+
+
+class ReadTotalsResponse(_Envelope):
+    totals: list[RecordTotal] = Field(default_factory=list)
 
 
 # ── write_record ──────────────────────────────────────────
@@ -359,6 +469,7 @@ class BillWriterResponse(_Envelope):
 
 
 __all__ = [
+    "answering",
     "DEFAULT_PAGE_SIZE",
     "MAX_PAGE_SIZE",
     "MAX_TYPE_RECORDS",
@@ -367,6 +478,7 @@ __all__ = [
     "BillWriterDescription",
     "BillWriterRequest",
     "BillWriterResponse",
+    "ChangeEntry",
     "CommandRequest",
     "CommandResult",
     "CommitSyncPositionResponse",
@@ -380,8 +492,12 @@ __all__ = [
     "InvoiceStateRequest",
     "InvoiceStateResponse",
     "InvoicesResponse",
+    "ReadRecordChangesPage",
+    "ReadRecordChangesRequest",
     "ReadRecordsPage",
     "ReadRecordsRequest",
+    "ReadTotalsRequest",
+    "ReadTotalsResponse",
     "TypeRecordsRequest",
     "TypeRecordsResponse",
     "TypedOutcome",
@@ -391,5 +507,7 @@ __all__ = [
     "VersionDescription",
     "WriteRecordRequest",
     "WriteRecordResponse",
+    "WriteRecordStatusRequest",
+    "WriteRecordStatusResponse",
     "dump",
 ]

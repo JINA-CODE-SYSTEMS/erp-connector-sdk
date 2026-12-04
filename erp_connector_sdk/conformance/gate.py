@@ -12,7 +12,9 @@ Two tiers of check run against **every registered ERP connector**:
 
 * **BASELINE** — invariants every connector MUST satisfy (registered, concrete
   ``BaseERPAdapter`` subclass, declares capabilities, fetch + normalise,
-  ``ERROR_WB`` declared exactly when ``write_error`` is overridden). These are
+  ``ERROR_WB`` declared exactly when ``write_error`` is overridden, and from 0.10.0
+  each purchase-side flag exactly with its method: ``BOOKS_CURSOR``,
+  ``BOOKS_TOMBSTONES``, ``RECORD_STATUS_WB``, ``BOOKS_TOTALS``). These are
   ENFORCED: a host's test of the gate fails if any connector regresses.
 
 * **ADOPTION** — the newer requirements (the ingestion mode and the finality
@@ -49,9 +51,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from erp_connector_sdk.adapter import (
+    BOOKS_CURSOR,
     BOOKS_NO_LOOKUP,
     BOOKS_READ,
     BOOKS_TOMBSTONES,
+    BOOKS_TOTALS,
     BOOKS_WRITE,
     BRANCH_KEY,
     ERROR_WB,
@@ -61,12 +65,13 @@ from erp_connector_sdk.adapter import (
     MC,
     NORMALISE,
     POLL,
+    RECORD_STATUS_WB,
     STATUS_WB,
     BaseERPAdapter,
 )
 from erp_connector_sdk.conformance import fprod
 from erp_connector_sdk.conformance.fixtures import FixtureError, FixtureLibrary
-from erp_connector_sdk.records import KNOWN_KINDS, RECORD_KINDS, ControlFacts
+from erp_connector_sdk.records import KNOWN_KINDS, RECORD_KINDS, TOTALS_KINDS, ControlFacts
 from erp_connector_sdk.registry import ConnectorRegistry
 from erp_connector_sdk.versions import validate_declaration
 
@@ -312,6 +317,33 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
         f"declare the flag exactly when write_error is overridden",
     )
 
+    # The purchase side (0.10.0). BASELINE, as ERROR_WB is: a host asks the flag
+    # before it calls, so a flag over the base method promises what is not there and
+    # a method without its flag is never reached.
+    if is_sub and _is_remote(adapter_cls):
+        # A remote adapter's methods are the wire protocol's, and its flags are what the far
+        # side's connector declares when asked (describe_connector), never the class's own:
+        # the far side's connector is held to these checks where it runs.
+        for check in ("books_cursor", "record_status_writeback", "books_totals"):
+            add(check, BASELINE, True, "a remote adapter: the far side's connector declares these")
+        add("books_tombstones", ADOPTION, True, "a remote adapter: the far side's connector declares these")
+    elif is_sub:
+        add("books_cursor", BASELINE, *_cursor_declared(adapter_cls, caps))
+        # 0.9.0's check, at its own level: a remote adapter is answered above.
+        add("books_tombstones", ADOPTION, *_tombstones_declared(adapter_cls, caps))
+        add(
+            "record_status_writeback",
+            BASELINE,
+            *_flag_method_kinds(
+                adapter_cls, caps, RECORD_STATUS_WB, "write_record_status", "record_status_kinds", RECORD_KINDS
+            ),
+        )
+        add(
+            "books_totals",
+            BASELINE,
+            *_flag_method_kinds(adapter_cls, caps, BOOKS_TOTALS, "read_totals", "books_totals_kinds", TOTALS_KINDS),
+        )
+
     # ADOPTION (advisory unless graduated)
     cap_md = (_sub_app_dir(adapter_cls) / "CAPABILITIES.md").exists()
     add("capabilities_md", ADOPTION, cap_md, "" if cap_md else "no CAPABILITIES.md in the connector's package")
@@ -395,7 +427,6 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
     # A connector that reads books types what it reads: the same rule, with typed_record.
     add("books_typed", ADOPTION, *_books_consistent(adapter_cls, caps, BOOKS_READ, "typed_record", "books_read_kinds"))
     add("books_control_facts", ADOPTION, *_control_facts_declared(adapter_cls, caps))
-    add("books_tombstones", ADOPTION, *_tombstones_declared(adapter_cls, caps))
     # Supported source versions. Declaration-level only, like everything else
     # here: it checks the connector SAYS which versions it works against, in a
     # shape a test can parametrise over — not that it does. Fixture coverage per
@@ -451,6 +482,27 @@ def _books_consistent(
     return (not problems), "; ".join(problems)
 
 
+def _is_remote(adapter_cls: type) -> bool:
+    from erp_connector_sdk.remote import RemoteAdapter
+
+    return issubclass(adapter_cls, RemoteAdapter)
+
+
+def _cursor_declared(adapter_cls: type, caps: tuple[str, ...]) -> tuple[bool, str]:
+    """``BOOKS_CURSOR`` exactly when the connector's own ``read_records`` takes ``cursor``, and only with ``BOOKS_READ``."""
+    from erp_connector_sdk.adapter import _takes_cursor
+
+    declared = BOOKS_CURSOR in caps
+    own = adapter_cls.read_records is not BaseERPAdapter.read_records  # type: ignore[attr-defined]
+    takes = own and _takes_cursor(adapter_cls.read_records)  # type: ignore[attr-defined]
+    problems = []
+    if declared != takes:
+        problems.append(f"BOOKS_CURSOR declared={declared} but its own read_records takes cursor={takes}")
+    if declared and BOOKS_READ not in caps:
+        problems.append("BOOKS_CURSOR declared without BOOKS_READ: there is no read to start from a cursor")
+    return (not problems), "; ".join(problems)
+
+
 def _tombstones_declared(adapter_cls: type, caps: tuple[str, ...]) -> tuple[bool, str]:
     """Do ``BOOKS_TOMBSTONES`` and an override of ``tombstone_for`` travel together, and only with ``BOOKS_READ``?"""
     declared = BOOKS_TOMBSTONES in caps
@@ -460,6 +512,25 @@ def _tombstones_declared(adapter_cls: type, caps: tuple[str, ...]) -> tuple[bool
     if declared and BOOKS_READ not in caps:
         return False, "BOOKS_TOMBSTONES declared without BOOKS_READ: there is no read to answer tombstones for"
     return True, ""
+
+
+def _flag_method_kinds(
+    adapter_cls: type, caps: tuple[str, ...], flag: str, method: str, kinds_attr: str, known: tuple[str, ...]
+) -> tuple[bool, str]:
+    """Do *flag*, an override of *method* and a non-empty set of *known* kinds travel together?"""
+    declared = flag in caps
+    overrides = getattr(adapter_cls, method, None) is not getattr(BaseERPAdapter, method)
+    raw_kinds = getattr(adapter_cls, kinds_attr, None) or ()
+    kinds = set(raw_kinds) if isinstance(raw_kinds, set | frozenset | tuple | list) else {"<not a set>"}
+    unknown = sorted(str(k) for k in kinds if k not in known)
+    problems = []
+    if declared != overrides:
+        problems.append(f"{flag} declared={declared} but {method} overridden={overrides}")
+    if declared != bool(kinds):
+        problems.append(f"{flag} declared={declared} but {kinds_attr}={sorted(str(k) for k in kinds)}")
+    if unknown:
+        problems.append(f"{kinds_attr} names unknown kinds {unknown}; known: {list(known)}")
+    return (not problems), "; ".join(problems)
 
 
 def _control_facts_declared(adapter_cls: type, caps: tuple[str, ...]) -> tuple[bool, str]:
@@ -507,6 +578,10 @@ ALL_CHECK_IDS: tuple[str, ...] = (
     "declares_capabilities",
     "declares_fetch_and_normalise",
     "error_writeback",
+    "books_cursor",
+    "books_tombstones",
+    "record_status_writeback",
+    "books_totals",
     "capabilities_md",
     "finality_hook",
     "ingestion_declared",
@@ -517,7 +592,6 @@ ALL_CHECK_IDS: tuple[str, ...] = (
     "books_write",
     "books_typed",
     "books_control_facts",
-    "books_tombstones",
     "versions_declared",
     "fixtures_per_version",
 )
@@ -610,6 +684,16 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
         "with a registered inbound bill writer"
     ),
     "error_writeback": "Declares `ERROR_WB` exactly when it overrides `write_error` — neither or both",
+    "books_cursor": (
+        "Declares `BOOKS_CURSOR` exactly when its own `read_records` takes `cursor`, and only with `BOOKS_READ`"
+    ),
+    "record_status_writeback": (
+        "Declares `RECORD_STATUS_WB`, overrides `write_record_status` and names `record_status_kinds` — "
+        "all three or none"
+    ),
+    "books_totals": (
+        "Declares `BOOKS_TOTALS`, overrides `read_totals` and names `books_totals_kinds` — all three or none"
+    ),
     "capabilities_md": "Ships a `CAPABILITIES.md` declaration",
     "finality_hook": "Overrides `is_dispatchable` — never dispatches a non-final document",
     "ingestion_declared": "Declares its ingestion mode: `POLL`, `EVENT`, or both",

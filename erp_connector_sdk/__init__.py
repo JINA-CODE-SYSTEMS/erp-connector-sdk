@@ -14,6 +14,8 @@ for. This package is everything it may depend on:
 * :mod:`erp_connector_sdk.records` - whole books: the raw record a connector reads, the six
   typed records it types it into and writes (customers, suppliers, items, ledgers, tax codes,
   vouchers), and the control facts of how its ERP keeps books;
+* :mod:`erp_connector_sdk.books_cursor` - where a connection's cursor reads stand, kept through the
+  host's cursor-store port (0.10.0);
 * :mod:`erp_connector_sdk.bills` - booking a received purchase document: ``BaseBillWriter`` and the
   resolved ``PurchaseVoucher`` it is handed;
 * :mod:`erp_connector_sdk.webhooks` - what a connector supplies to receive its ERP's webhooks;

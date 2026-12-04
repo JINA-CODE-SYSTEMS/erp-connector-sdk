@@ -86,10 +86,30 @@ _PARTY = {
 }
 
 EXAMPLES: dict[str, records.BookRecord] = {
-    "customer": CustomerRecord(source_ref="cust-42", extensions={"x_region_manager": "R. Lee"}, **_PARTY),
-    "supplier": SupplierRecord(source_ref="supp-7", extensions={"x_rating": 4}, **_PARTY),
+    "customer": CustomerRecord(
+        source_ref="cust-42", revision="17", extensions={"x_region_manager": "R. Lee"}, **_PARTY
+    ),
+    "supplier": SupplierRecord(
+        source_ref="supp-7",
+        revision="23",
+        extensions={"x_rating": 4},
+        bank_accounts=[
+            records.BankAccount(
+                holder="Northwind Traders",
+                institution="Example Bank",
+                country="XX",
+                currency="KWD",
+                iban="XX12EXMP00000000001234",
+                account_number="000111222333",
+                routing_code="EXMPXX00",
+                source_ref="bank-7-1",
+            )
+        ],
+        **_PARTY,
+    ),
     "item": ItemRecord(
         source_ref="item-9",
+        revision="5",
         name="Widget, large",
         code="W-L",
         unit="pcs",
@@ -104,6 +124,7 @@ EXAMPLES: dict[str, records.BookRecord] = {
     ),
     "ledger": LedgerRecord(
         source_ref="led-sales",
+        revision="2",
         name="Sales",
         code="4000",
         parent="grp-income",
@@ -114,6 +135,7 @@ EXAMPLES: dict[str, records.BookRecord] = {
     ),
     "tax_code": TaxCodeRecord(
         source_ref="tax-std",
+        revision="1",
         name="Standard",
         rate=Decimal("5"),
         tax_kind="output",
@@ -122,6 +144,7 @@ EXAMPLES: dict[str, records.BookRecord] = {
     ),
     "voucher": VoucherRecord(
         source_ref="vch-1001",
+        revision="88",
         voucher_type=VoucherType.SALES,
         date=dt.date(2026, 11, 11),
         number="S/1001",
@@ -147,6 +170,11 @@ EXAMPLES: dict[str, records.BookRecord] = {
             Posting(ledger="led-tax-payable", side=Side.CREDIT, amount=Decimal("2.999"), narration="tax"),
         ],
         extensions={"x_salesperson": "J. Doe"},
+        net_amount=Decimal("59.985"),
+        tax_amount=Decimal("2.999"),
+        gross_amount=Decimal("62.984"),
+        # A sales voucher is not paid to a bank account; the field is here so the round trip covers it.
+        payee_account=records.BankAccount(institution="Example Bank", iban="XX12EXMP00000000001234"),
     ),
 }
 

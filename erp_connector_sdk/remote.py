@@ -42,7 +42,7 @@ import hashlib
 import json
 import logging
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
@@ -50,6 +50,7 @@ from pydantic import ValidationError
 
 from erp_connector_sdk.adapter import BaseERPAdapter, PollSkipped
 from erp_connector_sdk.agent_protocol import (
+    CALLER_PROTOCOL_FIELD,
     CONNECTION_FIELD,
     CONNECTOR_FIELD,
     ERROR_BILL_WRITE,
@@ -70,6 +71,7 @@ from erp_connector_sdk.agent_protocol import (
     AgentOfflineError,
     CommandStatus,
     CommandType,
+    older_than,
 )
 from erp_connector_sdk.auth import AuthSession
 from erp_connector_sdk.bills import (
@@ -87,14 +89,22 @@ from erp_connector_sdk.host import agent_capabilities, agent_command
 from erp_connector_sdk.invoice import NormalisedInvoice
 from erp_connector_sdk.manifest import ConnectorManifest
 from erp_connector_sdk.records import (
+    LATER_FIELDS_PROTOCOL,
+    REFUSED_UNSUPPORTED_KIND,
     BookRecord,
     ControlFacts,
     NotTypeable,
+    Period,
     RawRecord,
+    RecordChange,
+    RecordStatus,
+    RecordStream,
+    RecordTombstone,
+    RecordTotal,
     TypedRecord,
     UnsupportedRecordKind,
     WriteKey,
-    WriteResult,
+    WriteResult,  # noqa: PLC2701 — the one version rule
 )
 from erp_connector_sdk.types import (
     EntityMetadata,
@@ -118,9 +128,15 @@ from erp_connector_sdk.wire import (
     DetectVersionResponse,
     ExtensionFieldsResponse,
     InvoiceStateResponse,
+    ReadRecordChangesPage,
+    ReadRecordChangesRequest,
     ReadRecordsPage,
+    ReadTotalsRequest,
+    ReadTotalsResponse,
     TypeRecordsRequest,
     TypeRecordsResponse,
+    WriteRecordStatusRequest,
+    WriteRecordStatusResponse,
     dump,
 )
 
@@ -187,6 +203,7 @@ class RemoteAdapter(BaseERPAdapter):
         envelope = {
             CONNECTOR_FIELD: self._remote_connector_type,
             CONNECTION_FIELD: self._connection,
+            CALLER_PROTOCOL_FIELD: PROTOCOL_VERSION,
             **payload,
         }
         commander = type(self).commander
@@ -204,7 +221,9 @@ class RemoteAdapter(BaseERPAdapter):
         found: ConnectorDescription | None = None
         try:
             data = self._dispatch(CommandType.DESCRIBE_CONNECTOR, {})
-            described = DescribeResponse.model_validate(data).connectors
+            response = DescribeResponse.model_validate(data)
+            self.__dict__["_far_protocol"] = response.protocol
+            described = response.connectors
             found = next((d for d in described if d.code == self._remote_connector_type), None)
             if found is None and len(described) == 1:
                 found = described[0]
@@ -221,6 +240,8 @@ class RemoteAdapter(BaseERPAdapter):
             self.capabilities = tuple(found.capabilities)
             self.books_read_kinds = frozenset(found.books_read_kinds)
             self.books_write_kinds = frozenset(found.books_write_kinds)
+            self.record_status_kinds = frozenset(found.record_status_kinds)
+            self.books_totals_kinds = frozenset(found.books_totals_kinds)
             self.requires_credentials = found.requires_credentials
             self.supported_versions = tuple(
                 SourceVersion(
@@ -256,6 +277,18 @@ class RemoteAdapter(BaseERPAdapter):
     def writes_records(self, kind: str) -> bool:
         self._described_or_raise()
         return super().writes_records(kind)
+
+    def reads_changes(self, kind: str) -> bool:
+        self._described_or_raise()
+        return super().reads_changes(kind)
+
+    def writes_record_status(self, kind: str) -> bool:
+        self._described_or_raise()
+        return super().writes_record_status(kind)
+
+    def totals_kinds(self) -> frozenset[str]:
+        self._described_or_raise()
+        return super().totals_kinds()
 
     def control_facts(self) -> ControlFacts | None:
         """The far side's connector's control facts, read from its description once.
@@ -413,10 +446,47 @@ class RemoteAdapter(BaseERPAdapter):
 
     # ── whole books ────────────────────────────────────────
 
-    def read_records(self, kind: str, *, since: datetime | None = None) -> Iterator[RawRecord]:
-        """Every *kind* record, a page at a time. The first page is asked for when the read starts."""
+    def read_records(
+        self, kind: str, *, since: datetime | None = None, cursor: str | None = None
+    ) -> Iterator[RawRecord] | RecordStream:
+        """Every *kind* record, a page at a time. The first page is asked for when the read starts.
+
+        From a cursor, ``read_record_changes`` (1.3): records and tombstones in the order the
+        far side read them, and the next cursor from its last page. A far side older than 1.3
+        cannot read from a cursor: ``UnsupportedRecordKind`` is raised, never a whole read
+        passed off as the changes.
+        """
+        if cursor is not None:
+            changes = self._changes_page(dump(ReadRecordChangesRequest(kind=kind, cursor=cursor)))
+            return RecordStream(kind, cursor, self._change_pages(kind, changes))
         first = self._read_page({"kind": kind, "since": since.isoformat() if since else None})
         return self._pages(kind, first)
+
+    def _changes_page(self, payload: dict) -> ReadRecordChangesPage:
+        try:
+            data = self._dispatch(CommandType.READ_RECORD_CHANGES, {**payload, "page_size": self.page_size})
+        except AgentDispatchError as exc:
+            if isinstance(exc, AgentCommandFailed) and exc.code == ERROR_UNSUPPORTED_RECORD_KIND:
+                raise UnsupportedRecordKind(self._remote_connector_type, payload["kind"], "read from a cursor") from exc
+            if _unsupported(exc):
+                refused = UnsupportedRecordKind(self._remote_connector_type, payload["kind"], "read from a cursor")
+                refused.args = (f"{refused} (the far side is older than protocol 1.3)",)
+                raise refused from exc
+            raise
+        try:
+            return ReadRecordChangesPage.model_validate(data)
+        except ValidationError as exc:
+            raise AgentDispatchError(
+                f"{self._remote_connector_type}'s read_record_changes answer is not readable by this SDK: {exc}"
+            ) from exc
+
+    def _change_pages(self, kind: str, page: ReadRecordChangesPage) -> Generator[RecordChange, None, str | None]:
+        while True:
+            yield from (entry.change() for entry in page.entries)
+            if not page.next_page_token:
+                # A far side that stopped short says so: the stream is then not complete, and keeps its cursor.
+                return None if page.complete is False else page.next_cursor
+            page = self._changes_page({"kind": kind, "page_token": page.next_page_token})
 
     def _read_page(self, payload: dict) -> ReadRecordsPage:
         try:
@@ -439,10 +509,16 @@ class RemoteAdapter(BaseERPAdapter):
         out = next(iter(self.typed_records([record])))
         if isinstance(out, NotTypeable):
             raise out
+        if isinstance(out, RecordTombstone):  # a raw record was sent; it cannot come back as one
+            raise AgentDispatchError("type_records answered a tombstone for a raw record")
         return out
 
-    def typed_records(self, records: Iterable[RawRecord]) -> Iterator[TypedRecord | NotTypeable]:
+    def typed_records(
+        self, records: Iterable[RawRecord] | Iterable[RecordChange]
+    ) -> Iterator[TypedRecord | NotTypeable | RecordTombstone]:
         """*records* typed by the far side's connector, :attr:`type_batch` to a command, in order.
+
+        A tombstone among them is yielded as it is, in its place, and never sent.
 
         A far side older than 1.2 cannot type: ``UnsupportedRecordKind`` is raised, and
         nothing is typed here instead. A ``NotTypeable`` carries the far side's kind, id,
@@ -452,6 +528,12 @@ class RemoteAdapter(BaseERPAdapter):
         batch = max(1, min(self.type_batch, MAX_TYPE_RECORDS))  # no command carries more than a far side takes
         chunk: list[RawRecord] = []
         for record in records:
+            if isinstance(record, RecordTombstone):
+                if chunk:
+                    yield from self._type_chunk(chunk)
+                    chunk = []
+                yield record
+                continue
             chunk.append(record)
             if len(chunk) >= batch:
                 yield from self._type_chunk(chunk)
@@ -499,14 +581,83 @@ class RemoteAdapter(BaseERPAdapter):
         described = self.describe()
         return (described.name if described is not None else "") or self._remote_connector_type
 
+    def far_protocol(self) -> str | None:
+        """The protocol the far side states, asked once with :meth:`describe`; ``None`` when not known."""
+        self.describe()
+        found = self.__dict__.get("_far_protocol")
+        return str(found) if found else None
+
     def write_record(self, record: BookRecord, key: WriteKey) -> WriteResult:
+        far = self.far_protocol()
+        if far is not None and older_than(far, LATER_FIELDS_PROTOCOL):
+            # A far side of 0.9.0 or older refuses a field it does not know. Its revision is the
+            # source ERP's and means nothing to the target; anything else would be lost, so it is
+            # refused here, by name, rather than written in part.
+            lost = [name for name in record.later_fields_set() if name != "revision"]
+            if lost:
+                return WriteResult.refused(
+                    REFUSED_UNSUPPORTED_KIND,
+                    f"the far side speaks protocol {far}, older than {LATER_FIELDS_PROTOCOL}, and cannot hold "
+                    f"{', '.join(lost)}",
+                )
         try:
-            data = self._dispatch(CommandType.WRITE_RECORD, {"record": dump(record), "key": dump(key)})
+            data = self._dispatch(
+                CommandType.WRITE_RECORD, {"record": dump(record, peer=far), "key": dump(key, peer=far)}
+            )
         except AgentDispatchError as exc:
             if _unsupported(exc):
                 return super().write_record(record, key)  # the base class's refusal: unsupported_kind
             raise
         return WriteResult.model_validate(data)
+
+    # ── the purchase side (1.3) ────────────────────────────
+
+    def write_record_status(
+        self, kind: str, source_ref: str, status: RecordStatus, *, expected_revision: str | None = None
+    ) -> WriteResult:
+        """Sent as ``write_record_status``. A far side older than 1.3: ``REFUSED_UNSUPPORTED_KIND``.
+
+        The connector's own refusals arrive in its ``WriteResult``. Any other failure (an agent
+        offline, a timeout, a far side that failed) says nothing of whether the status was written,
+        so it raises :class:`~erp_connector_sdk.agent_protocol.AgentDispatchError`, as
+        :meth:`write_record` does: the host retries, and the same status twice is written once.
+        """
+        request = WriteRecordStatusRequest(
+            kind=kind, source_ref=source_ref, status=status, expected_revision=expected_revision
+        )
+        try:
+            data = self._dispatch(CommandType.WRITE_RECORD_STATUS, dump(request))
+        except AgentDispatchError as exc:
+            if not _unsupported(exc):
+                raise
+            logger.warning("write_record_status was not made: the far side is older than protocol 1.3")
+            return WriteResult.refused(REFUSED_UNSUPPORTED_KIND, "the far side is older than protocol 1.3")
+        try:
+            return WriteRecordStatusResponse.model_validate(data).result
+        except ValidationError as exc:
+            raise AgentDispatchError(
+                f"{self._remote_connector_type}'s write_record_status answer is not readable by this SDK"
+            ) from exc
+
+    def read_totals(self, kind: str, period: Period, group_by: str = "party") -> list[RecordTotal]:
+        """Sent as ``read_totals``. A far side older than 1.3, or a kind it does not total: ``UnsupportedRecordKind``."""
+        request = ReadTotalsRequest(kind=kind, period=period, group_by=group_by)
+        try:
+            data = self._dispatch(CommandType.READ_TOTALS, dump(request))
+        except AgentDispatchError as exc:
+            if isinstance(exc, AgentCommandFailed) and exc.code == ERROR_UNSUPPORTED_RECORD_KIND:
+                raise UnsupportedRecordKind(self._remote_connector_type, kind, "total") from exc
+            if _unsupported(exc):
+                refused = UnsupportedRecordKind(self._remote_connector_type, kind, "total")
+                refused.args = (f"{refused} (the far side is older than protocol 1.3)",)
+                raise refused from exc
+            raise
+        try:
+            return ReadTotalsResponse.model_validate(data).totals
+        except ValidationError as exc:
+            raise AgentDispatchError(
+                f"{self._remote_connector_type}'s read_totals answer is not readable by this SDK: {exc}"
+            ) from exc
 
     # ── bills ──────────────────────────────────────────────
 
