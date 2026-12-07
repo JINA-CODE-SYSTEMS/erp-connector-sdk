@@ -852,6 +852,10 @@ do; it needs no key.
 The service is in **early access**. Keys are issued on request: write to
 [developers@jinacode.systems](mailto:developers@jinacode.systems).
 
+Questions about the SDK or the service are welcome on the developer Discord,
+<https://discord.gg/NAyeHZxqn>. Never post a key, a token or a customer's data
+there: for anything that involves one, write to the address above.
+
 ## Calling an address someone else chose
 
 A connector often calls an address it did not choose: a server URL a customer
