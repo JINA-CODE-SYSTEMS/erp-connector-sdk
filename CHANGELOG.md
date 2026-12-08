@@ -3,6 +3,31 @@
 Every release is a tag, `v<version>`, and a tag is never moved. What a version
 number promises is in the README, under *What a version number promises*.
 
+## 0.10.1
+
+Two fixes from a security review, and the package on PyPI. Nothing is added to the contract.
+
+### Changed
+
+- **`HttpsCommander` refuses a base URL that is not `https://`.** Its token goes with every command,
+  and over plain `http://` anyone on the path reads it. Plain `http://` is still accepted to the
+  machine itself (`localhost`, a loopback address). To another host it needs `allow_http=True`, for a
+  network the caller knows is private. A caller that passed an `http://` address of another host
+  now gets a `ValueError` when the commander is made, and either moves to https or passes the argument.
+- **A token endpoint's refusal is logged and raised without its body.**
+  `toolkit.oauth2.GenericOAuth2Auth` used to put up to 400 characters of the body in the log line and
+  in the `OAuth2Error`; an ERP that echoes the credential it refused put it in a host's log. Both now
+  hold the HTTP status and the OAuth `error` code (`invalid_grant` and the like) and nothing else. A
+  request that never got an answer names the exception's type only; the exception itself is still
+  chained as the cause.
+
+### Documented
+
+- `serve`: a host removes its own secrets from a failed result's message before it leaves. The
+  answerer holds no credentials, so it cannot.
+- The package is on PyPI as `erp-connector-sdk`, built from the tag of the same number, and names
+  its repository, changelog and site there.
+
 ## 0.10.0
 
 The purchase side of the books: a read from a cursor, with tombstones; supplier bank

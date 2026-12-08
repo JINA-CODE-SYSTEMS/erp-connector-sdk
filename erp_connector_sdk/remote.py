@@ -780,6 +780,34 @@ class RemoteBillWriter(BaseBillWriter):
 # ── the HTTPS commander ───────────────────────────────────
 
 
+def _refuse_clear(base_url: str, allow_http: bool) -> None:
+    """Raise ``ValueError`` for a *base_url* the token must not be sent to: one that is not ``https``, unless it
+    is ``http`` to this machine itself or the caller allowed ``http``. The URL is not quoted: it may hold a
+    credential of its own."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(base_url)
+    scheme = parts.scheme.lower()
+    if scheme == "https":
+        return
+    if scheme != "http":
+        raise ValueError("HttpsCommander needs an https:// base URL")
+    host = (parts.hostname or "").lower()
+    local = host == "localhost" or host.endswith(".localhost")
+    if not local:
+        try:
+            import ipaddress
+
+            local = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            local = False
+    if not (local or allow_http):
+        raise ValueError(
+            "HttpsCommander sends its token with every command: the base URL must be https://. Plain http:// "
+            "is accepted to this machine itself, or with allow_http=True on a network you know is private"
+        )
+
+
 class HttpsCommander:
     """Posts one command to ``<base_url>/v1/commands`` and returns the far side's answer.
 
@@ -791,6 +819,11 @@ class HttpsCommander:
     ``X-Agent-Protocol`` and presents *token* as a bearer credential. *verify* is
     ``True`` (the system's trust store), a path to a CA bundle (a client's own
     certificate authority), or ``False`` only in a test.
+
+    *base_url* is ``https``: the token goes with every command, and over plain ``http`` anyone on the path
+    reads it. Plain ``http`` is accepted to this machine itself (``localhost``, a loopback address), where
+    there is no path to read it on, and to another host only with ``allow_http=True``, for a network the
+    caller knows is private. Any other scheme is refused.
 
     Its errors are the port's: :class:`AgentOfflineError` when nothing answers,
     :class:`AgentDispatchError` (and its subclasses for a skip, an unknown command
@@ -809,9 +842,11 @@ class HttpsCommander:
         verify: bool | str = True,
         session: Any = None,
         cert: Any = None,
+        allow_http: bool = False,
     ) -> None:
         if not base_url:
             raise ValueError("HttpsCommander needs a base URL")
+        _refuse_clear(base_url, allow_http)
         self.base_url = base_url.rstrip("/")
         self._token = token
         self._verify = verify

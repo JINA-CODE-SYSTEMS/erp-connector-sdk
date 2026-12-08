@@ -629,3 +629,44 @@ def test_a_relay_passes_the_far_sides_control_facts_on():
     assert BOOKS_READ in relayed.capabilities and relayed.books_read_kinds == ["customer"]
     assert ControlFacts.model_validate(relayed.control_facts) == LedgerlyAdapter.books_control_facts
     assert relay.control_facts() == LedgerlyAdapter.books_control_facts
+
+
+# ── the token never goes in clear (0.10.1) ───────────────
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://gateway.example.test",
+        "HTTPS://gateway.example.test/base/",
+        "http://localhost:8000",
+        "http://sub.localhost",
+        "http://127.0.0.1:8000",
+        "http://127.8.9.10",
+        "http://[::1]:8000",
+    ],
+)
+def test_https_and_this_machine_itself_are_accepted(base_url):
+    assert HttpsCommander(base_url, TOKEN, session=object()).base_url == base_url.rstrip("/")
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://gateway.example.test",
+        "http://192.0.2.10:8000",
+        "http://localhost.example.test",
+        "http://127.0.0.1.example.test",
+    ],
+)
+def test_plain_http_to_another_host_is_refused_unless_the_caller_allows_it(base_url):
+    with pytest.raises(ValueError, match="https://") as refused:
+        HttpsCommander(base_url, TOKEN, session=object())
+    assert "example.test" not in str(refused.value) and TOKEN not in str(refused.value), "the URL is not quoted"
+    assert HttpsCommander(base_url, TOKEN, session=object(), allow_http=True).base_url == base_url
+
+
+@pytest.mark.parametrize("base_url", ["ftp://gateway.example.test", "gateway.example.test", "file:///etc/hosts"])
+def test_any_other_scheme_is_refused_even_when_http_is_allowed(base_url):
+    with pytest.raises(ValueError, match="https://"):
+        HttpsCommander(base_url, TOKEN, session=object(), allow_http=True)

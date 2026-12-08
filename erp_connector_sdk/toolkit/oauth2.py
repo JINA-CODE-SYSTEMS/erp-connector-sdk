@@ -25,6 +25,7 @@ Two grants, selected by :class:`OAuth2ProviderConfig.grant_type`:
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -73,6 +74,19 @@ class OAuth2ProviderConfig:
     client_auth_style: str = "body"
     extra_token_params: dict = field(default_factory=dict)
     proactive_refresh_buffer_seconds: int | None = None
+
+
+def _oauth_error_code(resp: object) -> str:
+    """The ``error`` code of a token endpoint's refusal (RFC 6749 section 5.2: ``invalid_grant`` and the like),
+    when the body is JSON and the code is a short plain word; ``""`` otherwise. Nothing else of the body is read."""
+    try:
+        body = resp.json()  # type: ignore[attr-defined]
+    except Exception:
+        return ""
+    code = body.get("error") if isinstance(body, dict) else None
+    if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.\-]{1,64}", code):
+        return code
+    return ""
 
 
 class OAuth2Error(AuthenticationError):
@@ -211,18 +225,18 @@ class GenericOAuth2Auth(BaseERPAuth):
                 timeout=TOKEN_REQUEST_TIMEOUT,
             )
         except requests.RequestException as exc:
-            logger.error("%s token request failed: %s", self._config.provider, exc)
-            raise OAuth2Error(f"{self._config.provider}: token request failed: {exc}") from exc
+            # The exception's type only: its text can quote the request, and the request holds the secret.
+            kind = type(exc).__name__
+            logger.error("%s token request failed (%s)", self._config.provider, kind)
+            raise OAuth2Error(f"{self._config.provider}: token request failed ({kind})") from exc
 
         if resp.status_code != 200:
-            error_body = resp.text[:400]
-            logger.error(
-                "%s token endpoint returned %s: %s",
-                self._config.provider,
-                resp.status_code,
-                error_body,
-            )
-            raise OAuth2Error(f"{self._config.provider}: token endpoint returned HTTP {resp.status_code}: {error_body}")
+            # The status and the OAuth error code, never the body's free text: a token endpoint may echo the
+            # credential or the token it refused, and this line goes to a host's log.
+            code = _oauth_error_code(resp)
+            said = f" ({code})" if code else ""
+            logger.error("%s token endpoint returned %s%s", self._config.provider, resp.status_code, said)
+            raise OAuth2Error(f"{self._config.provider}: token endpoint returned HTTP {resp.status_code}{said}")
 
         try:
             payload_out: dict = resp.json()

@@ -30,7 +30,12 @@ address, in whatever web framework it uses:
    keeps itself: none cross the wire;
 4. answers status 200 with ``wire.dump(answerer.answer(adapter, request.command_type,
    request.payload, caller=...))``, whatever the command's own outcome: a failure
-   travels inside the result.
+   travels inside the result;
+5. takes its own secrets out of a failed result's message before it leaves. A
+   failure carries the exception's text, and an ERP's error can echo the credential
+   it refused. The answerer holds no credentials, so it cannot know them: the host
+   that keeps them removes them, in every form the ERP may write them (as they are,
+   URL-encoded, in base64).
 
 ``describe_connector`` with an empty connector asks what the far side runs. One
 connector: :meth:`CommandAnswerer.answer` describes it. Several: the handler

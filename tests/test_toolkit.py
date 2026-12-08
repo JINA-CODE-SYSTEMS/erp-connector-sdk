@@ -291,3 +291,77 @@ def test_country_code_reads_names_aliases_and_codes():
     for nothing in (None, "", "   ", "Atlantis", "ZZ9"):
         assert country_code(nothing) is None, nothing
     assert all(country_code(alias) == code for alias, code in COUNTRY_ALIASES.items())
+
+
+# ── a token endpoint's refusal never carries its body (0.10.1) ──
+
+
+class _Refusal:
+    def __init__(self, status_code: int, body: object, text: str = "") -> None:
+        self.status_code, self._body, self.text = status_code, body, text
+
+    def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+def _oauth(monkeypatch, answer):
+    from erp_connector_sdk.toolkit import oauth2
+
+    class Session:
+        def post(self, *args, **kwargs):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    monkeypatch.setattr(oauth2, "secure_session", lambda: Session())
+    config = oauth2.OAuth2ProviderConfig(
+        provider="madeup", token_url="https://erp.example.test/token", grant_type="client_credentials"
+    )
+    return oauth2, oauth2.GenericOAuth2Auth(config)
+
+
+SECRET = "made-up-client-secret-0001"
+
+
+def test_a_refused_token_request_names_the_status_and_the_oauth_code_only(monkeypatch, caplog):
+    echo = f"client_secret {SECRET} is not valid for this client"
+    body = {"error": "invalid_client", "error_description": echo}
+    oauth2, auth = _oauth(monkeypatch, _Refusal(401, body, text=str(body)))
+    with caplog.at_level("ERROR"), pytest.raises(oauth2.OAuth2Error) as refused:
+        auth.authenticate({"client_id": "made-up-id", "client_secret": SECRET})
+    assert str(refused.value) == "madeup: token endpoint returned HTTP 401 (invalid_client)"
+    assert SECRET not in caplog.text and "not valid" not in caplog.text
+    assert "401" in caplog.text and "invalid_client" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        ValueError("not JSON"),
+        ["invalid_client"],
+        {"error": {"code": SECRET}},
+        {"error": f"bad secret {SECRET}"},
+        {"error": "x" * 65},
+        {"message": SECRET},
+    ],
+)
+def test_a_refusal_that_is_not_a_plain_oauth_code_names_the_status_alone(monkeypatch, caplog, body):
+    oauth2, auth = _oauth(monkeypatch, _Refusal(400, body, text=f"<html>{SECRET}</html>"))
+    with caplog.at_level("ERROR"), pytest.raises(oauth2.OAuth2Error) as refused:
+        auth.authenticate({"client_id": "made-up-id", "client_secret": SECRET})
+    assert str(refused.value) == "madeup: token endpoint returned HTTP 400"
+    assert SECRET not in caplog.text
+
+
+def test_a_token_request_that_got_no_answer_names_the_exceptions_type_only(monkeypatch, caplog):
+    import requests
+
+    failure = requests.ConnectionError(f"could not post client_secret={SECRET}")
+    oauth2, auth = _oauth(monkeypatch, failure)
+    with caplog.at_level("ERROR"), pytest.raises(oauth2.OAuth2Error) as refused:
+        auth.authenticate({"client_id": "made-up-id", "client_secret": SECRET})
+    assert str(refused.value) == "madeup: token request failed (ConnectionError)"
+    assert refused.value.__cause__ is failure, "still chained: a host tells an outage from a refusal by it"
+    assert SECRET not in caplog.text

@@ -974,10 +974,16 @@ database is down does not turn a successful ERP call into a failure.
 
 ## Install
 
-Installs are from git tags; there is no package registry.
+From PyPI:
 
 ```
-pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.10.0"
+pip install erp-connector-sdk
+```
+
+Or from a git tag, which is the same code as the PyPI version of that number:
+
+```
+pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.10.1"
 ```
 
 An application pins a tag exactly. A library that depends on the SDK declares
