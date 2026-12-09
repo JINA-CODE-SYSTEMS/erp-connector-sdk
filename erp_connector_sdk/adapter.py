@@ -39,6 +39,7 @@ from erp_connector_sdk._compat import (
     refuse_removed_keyword,
     refusing_the_old_keyword,
 )
+from erp_connector_sdk.attachments import Attachment, AttachmentContent
 from erp_connector_sdk.auth import AuthSession
 
 # ── Capability constants ──────────────────────────────────
@@ -62,15 +63,19 @@ from erp_connector_sdk.capabilities import (  # noqa: F401 — the adapter's voc
     MC,
     NORMALISE,
     POLL,
+    RECORD_ATTACHMENTS,
     RECORD_STATUS_WB,
     SELLER_ADDR_PER_INVOICE,
     STATUS_WB,
 )
-from erp_connector_sdk.host import version_recorder
+from erp_connector_sdk.host import record_extras, version_recorder
 from erp_connector_sdk.hunt import HuntCapabilities
 from erp_connector_sdk.invoice import NormalisedInvoice
 from erp_connector_sdk.records import (
+    DOCUMENT_SHAPES,
     GROUP_BYS,
+    HOST_EXTENSIONS_KEY,
+    RECORD_SHAPES,
     REFUSED_UNSUPPORTED_KIND,
     BookRecord,
     ControlFacts,
@@ -119,7 +124,7 @@ def _without_tombstones(items: Iterable[Any]) -> Iterator[RawRecord]:
 
 
 def _reading(own: Callable[..., Any]) -> Callable[..., Any]:
-    """*own*, a subclass's ``read_records``, held to the 0.10.0 contract. See ``BaseERPAdapter.read_records``."""
+    """*own*, a subclass's ``read_records``, held to the contract. See ``BaseERPAdapter.read_records``."""
     takes_cursor = _takes_cursor(own)
 
     @functools.wraps(own)
@@ -179,6 +184,46 @@ def read_without_warning(adapter: BaseERPAdapter, kind: str, since: datetime | N
     if own is None or since is None:
         return adapter.read_records(kind) if since is None else method(adapter, kind, since=since)  # type: ignore[return-value]
     return _read(adapter, own, _takes_cursor(own), kind, since, None)  # type: ignore[no-any-return]
+
+
+_TYPED_SHAPES = tuple(RECORD_SHAPES.values()) + tuple(DOCUMENT_SHAPES.values())
+
+#: Where :func:`authenticate_connection` notes the connection an adapter was opened for, so
+#: typing can ask the host for that connection's extra fields (0.13.0).
+_CONNECTION_NOTE = "_sdk_connection_id"
+
+
+def connection_of(adapter: Any) -> str:
+    """The connection *adapter* was opened for, as the host named it; empty when not known."""
+    return str(getattr(adapter, "__dict__", {}).get(_CONNECTION_NOTE) or "")
+
+
+def with_host_extras(record: Any, connection_id: str) -> Any:
+    """*record* with the host's fields for it under ``extensions["host"]``; unchanged when there are none.
+
+    The one merge step every reader goes through (0.13.0). The ERP's own keys are never
+    touched, and a record that already carries the key keeps what it has. A tombstone, a
+    ``NotTypeable`` or anything that is not a typed record passes as it is.
+    """
+    if not connection_id or not isinstance(record, _TYPED_SHAPES):
+        return record
+    if HOST_EXTENSIONS_KEY in record.extensions:
+        return record
+    extras = record_extras(connection_id, str(getattr(record, "kind", "")), record.source_ref, record.revision)
+    if not extras:
+        return record
+    return record.model_copy(update={"extensions": {**record.extensions, HOST_EXTENSIONS_KEY: extras}})
+
+
+def _typing(own: Callable[..., Any]) -> Callable[..., Any]:
+    """*own*, a subclass's ``typed_record``, followed by the host's extra fields (0.13.0)."""
+
+    @functools.wraps(own)
+    def typed_record(self: BaseERPAdapter, record: RawRecord) -> Any:
+        return with_host_extras(own(self, record), connection_of(self))
+
+    typed_record._host_extras_merged = True  # type: ignore[attr-defined]
+    return typed_record
 
 
 # ── BaseERPAdapter ABC ───────────────────────────────────
@@ -291,6 +336,9 @@ class BaseERPAdapter(abc.ABC):
     #: The voucher types (``records.TOTALS_KINDS``) :meth:`read_totals` answers, declared with
     #: ``BOOKS_TOTALS`` (0.10.0).
     books_totals_kinds: frozenset[str] = frozenset()
+    #: The record kinds whose attached files :meth:`list_attachments` and :meth:`read_attachment`
+    #: answer, declared with ``RECORD_ATTACHMENTS`` (0.13.0). Usually ``voucher`` (a bill).
+    attachment_kinds: frozenset[str] = frozenset()
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Hold a subclass's ``authenticate`` to the connection id's one spelling.
@@ -302,6 +350,9 @@ class BaseERPAdapter(abc.ABC):
         """
         super().__init_subclass__(**kwargs)
         cls._hold_read_records()
+        own_typing = cls.__dict__.get("typed_record")
+        if inspect.isfunction(own_typing) and not getattr(own_typing, "_host_extras_merged", False):
+            cls.typed_record = _typing(own_typing)  # type: ignore[method-assign]
         own = cls.__dict__.get("authenticate")
         if not inspect.isfunction(own) or getattr(own, "_refuses_the_old_keyword", False):
             return
@@ -727,6 +778,12 @@ class BaseERPAdapter(abc.ABC):
 
         The base class types no kind. A connector that declares ``BOOKS_READ``
         types every kind it reads.
+
+        The fields a host keeps for the record (0.13.0, ``host.install_record_extras``) are
+        added under ``extensions["host"]`` once the connector has typed it, for the connection
+        the adapter was opened for (:func:`authenticate_connection`). A caller typing a stored
+        record with an adapter opened for no connection calls :func:`with_host_extras` itself.
+        A connector does nothing for it.
         """
         raise UnsupportedRecordKind(self.connector_type or type(self).__name__, record.kind, "type")
 
@@ -830,6 +887,34 @@ class BaseERPAdapter(abc.ABC):
         """
         raise UnsupportedRecordKind(self.connector_type or type(self).__name__, kind, "total")
 
+    # ── files attached to a record (0.13.0) ───────────────
+
+    def lists_attachments(self, kind: str) -> bool:
+        """Whether this connector reads the files attached to *kind* records: ``RECORD_ATTACHMENTS`` and the kind."""
+        return RECORD_ATTACHMENTS in self.capabilities and kind in self.attachment_kinds
+
+    def list_attachments(self, kind: str, source_ref: str) -> list[Attachment]:
+        """The files attached to the *kind* record whose id in this ERP is *source_ref*, described, no bytes.
+
+        An empty list when it has none. A record the ERP does not hold is the ERP's refusal,
+        raised as the connector's own error. The base class lists no kind: it raises
+        :class:`UnsupportedRecordKind`. Ask :meth:`lists_attachments` first.
+        """
+        raise UnsupportedRecordKind(self.connector_type or type(self).__name__, kind, "list attachments of")
+
+    def read_attachment(
+        self, kind: str, source_ref: str, attachment_id: str, *, max_bytes: int | None = None
+    ) -> AttachmentContent:
+        """The bytes of one file :meth:`list_attachments` named, whole.
+
+        Held to *max_bytes*, and never above :data:`~erp_connector_sdk.attachments.MAX_ATTACHMENT_BYTES`
+        (:func:`~erp_connector_sdk.attachments.allowed_bytes`). A file over it raises
+        :class:`~erp_connector_sdk.attachments.AttachmentTooLarge`, never a part of it: read the
+        download through :func:`~erp_connector_sdk.attachments.read_bounded`. Nothing is kept on
+        disk. The base class reads no kind: it raises :class:`UnsupportedRecordKind`.
+        """
+        raise UnsupportedRecordKind(self.connector_type or type(self).__name__, kind, "read attachments of")
+
 
 def check_totals_request(adapter: BaseERPAdapter, kind: str, group_by: str) -> None:
     """Refuse a totals request the connector cannot answer: a kind it does not total, a grouping nobody knows."""
@@ -869,6 +954,10 @@ def authenticate_connection(adapter: Any, credentials: dict, connection: Any) ->
         parameters = {}  # type: ignore[assignment]
     # The id is read only when the adapter takes it: a host may pass a connection that has no id
     # at all to an adapter that does not need one.
+    # Noted for typing, which asks the host for the fields it keeps for this connection (0.13.0).
+    pk = getattr(connection, "pk", None)
+    if pk is not None and hasattr(adapter, "__dict__"):
+        adapter.__dict__[_CONNECTION_NOTE] = str(pk)
     if CONNECTION_ID in parameters:
         return adapter.authenticate(credentials, connection_id=str(connection.pk))
     if OLD_CONNECTION_ID in parameters:

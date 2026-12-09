@@ -43,6 +43,8 @@ from typing import TYPE_CHECKING, Any, Protocol
 if TYPE_CHECKING:
     from erp_connector_sdk.connection import StoredConnection
 
+logger = logging.getLogger(__name__)
+
 #: ``recorder(connection_id, detected_version)``. *connection_id* is whatever
 #: opaque id the host gave the connector for this connection.
 VersionRecorder = Callable[[str, str], None]
@@ -1235,7 +1237,57 @@ def tax_rate(country: str | None, category: str | None) -> Decimal | None:
     return _tax_rate_source(country, category)
 
 
+# ── extra fields a host keeps for a record (0.13.0) ──────
+# Some things an ERP cannot hold (a field Xero has no place for, a note a Tally ledger
+# cannot carry, a file Tally does not store): a host may keep them itself, keyed by the
+# record's id in the ERP. Every reader hands them back on the typed record, under
+# ``extensions["host"]`` (``records.HOST_EXTENSIONS_KEY``), beside the ERP's own keys and
+# never over them. Storage and screens are the host's; the SDK only asks.
+
+#: ``extras(connection_id, kind, source_ref, revision)`` answers the host's values for that
+#: record, or ``None``/an empty mapping for none. *revision* is the record's as read now, so a
+#: host can tell values it filled in before the ERP's record changed.
+RecordExtras = Callable[[str, str, str, str], Mapping[str, Any] | None]
+
+
+def _no_extras(connection_id: str, kind: str, source_ref: str, revision: str) -> Mapping[str, Any] | None:
+    """The default: no host keeps anything, so records are as the ERP holds them."""
+    return None
+
+
+_record_extras: RecordExtras = _no_extras
+
+
+def install_record_extras(extras: RecordExtras) -> None:
+    """Make *extras* the host's way of answering the fields it keeps for a record."""
+    global _record_extras  # noqa: PLW0603 — the port IS this one module-level slot
+    _record_extras = extras
+
+
+def reset_record_extras() -> None:
+    """Back to "the host keeps nothing". For a test that installed its own."""
+    install_record_extras(_no_extras)
+
+
+def record_extras(connection_id: str, kind: str, source_ref: str, revision: str = "") -> dict[str, Any]:
+    """The host's values for one record, asked at call time; ``{}`` when none.
+
+    A host whose store fails answers nothing here, logged: a record read from the ERP is
+    never lost to the host's own trouble.
+    """
+    try:
+        found = _record_extras(str(connection_id), kind, source_ref, revision or "")
+    except Exception:
+        logger.exception("record_extras: the host's port failed for %s %s; read without them", kind, source_ref)
+        return {}
+    return dict(found) if found else {}
+
+
 __all__ = [
+    "RecordExtras",
+    "install_record_extras",
+    "record_extras",
+    "reset_record_extras",
     "AgentAdvertiser",
     "AgentCommander",
     "Cache",

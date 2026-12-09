@@ -46,13 +46,14 @@ from collections.abc import Callable, Generator, Iterable, Iterator
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
-from erp_connector_sdk.adapter import BaseERPAdapter, PollSkipped
+from erp_connector_sdk.adapter import BaseERPAdapter, PollSkipped, connection_of, with_host_extras
 from erp_connector_sdk.agent_protocol import (
     CALLER_PROTOCOL_FIELD,
     CONNECTION_FIELD,
     CONNECTOR_FIELD,
+    ERROR_ATTACHMENT_TOO_LARGE,
     ERROR_BILL_WRITE,
     ERROR_DUPLICATE_BILL,
     ERROR_NO_BILL_WRITER,
@@ -71,8 +72,9 @@ from erp_connector_sdk.agent_protocol import (
     AgentOfflineError,
     CommandStatus,
     CommandType,
-    older_than,
+    parse_protocol,
 )
+from erp_connector_sdk.attachments import Attachment, AttachmentContent, AttachmentTooLarge, allowed_bytes
 from erp_connector_sdk.auth import AuthSession
 from erp_connector_sdk.bills import (
     BaseBillWriter,
@@ -89,7 +91,6 @@ from erp_connector_sdk.host import agent_capabilities, agent_command
 from erp_connector_sdk.invoice import NormalisedInvoice
 from erp_connector_sdk.manifest import ConnectorManifest
 from erp_connector_sdk.records import (
-    LATER_FIELDS_PROTOCOL,
     REFUSED_UNSUPPORTED_KIND,
     BookRecord,
     ControlFacts,
@@ -128,6 +129,10 @@ from erp_connector_sdk.wire import (
     DetectVersionResponse,
     ExtensionFieldsResponse,
     InvoiceStateResponse,
+    ListAttachmentsRequest,
+    ListAttachmentsResponse,
+    ReadAttachmentRequest,
+    ReadAttachmentResponse,
     ReadRecordChangesPage,
     ReadRecordChangesRequest,
     ReadRecordsPage,
@@ -242,6 +247,7 @@ class RemoteAdapter(BaseERPAdapter):
             self.books_write_kinds = frozenset(found.books_write_kinds)
             self.record_status_kinds = frozenset(found.record_status_kinds)
             self.books_totals_kinds = frozenset(found.books_totals_kinds)
+            self.attachment_kinds = frozenset(found.attachment_kinds)
             self.requires_credentials = found.requires_credentials
             self.supported_versions = tuple(
                 SourceVersion(
@@ -289,6 +295,10 @@ class RemoteAdapter(BaseERPAdapter):
     def totals_kinds(self) -> frozenset[str]:
         self._described_or_raise()
         return super().totals_kinds()
+
+    def lists_attachments(self, kind: str) -> bool:
+        self._described_or_raise()
+        return super().lists_attachments(kind)
 
     def control_facts(self) -> ControlFacts | None:
         """The far side's connector's control facts, read from its description once.
@@ -570,7 +580,8 @@ class RemoteAdapter(BaseERPAdapter):
         typed: list[TypedRecord | NotTypeable] = []
         for raw, outcome in zip(chunk, results, strict=True):
             if outcome.record is not None:
-                typed.append(outcome.record)
+                # The host's own fields for it (0.13.0) are this side's, never the far side's.
+                typed.append(with_host_extras(outcome.record, connection_of(self)))
             else:
                 # Built from the caller's own raw record: only the reason and the label came over the wire.
                 typed.append(NotTypeable(raw, outcome.not_typeable or "", label=outcome.label or self._label()))
@@ -589,16 +600,16 @@ class RemoteAdapter(BaseERPAdapter):
 
     def write_record(self, record: BookRecord, key: WriteKey) -> WriteResult:
         far = self.far_protocol()
-        if far is not None and older_than(far, LATER_FIELDS_PROTOCOL):
-            # A far side of 0.9.0 or older refuses a field it does not know. Its revision is the
-            # source ERP's and means nothing to the target; anything else would be lost, so it is
-            # refused here, by name, rather than written in part.
-            lost = [name for name in record.later_fields_set() if name != "revision"]
+        if far is not None:
+            # An older far side refuses a field it does not know. Its revision is the source ERP's
+            # and means nothing to the target; anything else would be lost, so it is refused here,
+            # by name, rather than written in part.
+            lost = [name for name in record.fields_lost_to(far) if name != "revision"]
             if lost:
+                needed = max((record.later_field_protocol(n) for n in lost), key=parse_protocol)
                 return WriteResult.refused(
                     REFUSED_UNSUPPORTED_KIND,
-                    f"the far side speaks protocol {far}, older than {LATER_FIELDS_PROTOCOL}, and cannot hold "
-                    f"{', '.join(lost)}",
+                    f"the far side speaks protocol {far}, older than {needed}, and cannot hold {', '.join(lost)}",
                 )
         try:
             data = self._dispatch(
@@ -658,6 +669,57 @@ class RemoteAdapter(BaseERPAdapter):
             raise AgentDispatchError(
                 f"{self._remote_connector_type}'s read_totals answer is not readable by this SDK: {exc}"
             ) from exc
+
+    # ── files attached to a record (1.4) ───────────────────
+
+    def _attachment_command(self, command: CommandType, request: BaseModel, kind: str, verb: str) -> dict:
+        try:
+            return self._dispatch(command, dump(request))
+        except AgentDispatchError as exc:
+            if isinstance(exc, AgentCommandFailed) and exc.code == ERROR_UNSUPPORTED_RECORD_KIND:
+                raise UnsupportedRecordKind(self._remote_connector_type, kind, verb) from exc
+            if isinstance(exc, AgentCommandFailed) and exc.code == ERROR_ATTACHMENT_TOO_LARGE:
+                held = getattr(request, "attachment_id", "")
+                limit = allowed_bytes(getattr(request, "max_bytes", None))
+                refused = AttachmentTooLarge(held, None, limit)
+                refused.args = (exc.message or str(refused),)
+                raise refused from exc
+            if _unsupported(exc):
+                refused_kind = UnsupportedRecordKind(self._remote_connector_type, kind, verb)
+                refused_kind.args = (f"{refused_kind} (the far side is older than protocol 1.4)",)
+                raise refused_kind from exc
+            raise
+
+    def list_attachments(self, kind: str, source_ref: str) -> list[Attachment]:
+        """Sent as ``list_attachments``. A far side older than 1.4, or a kind it does not list: ``UnsupportedRecordKind``."""
+        request = ListAttachmentsRequest(kind=kind, source_ref=source_ref)
+        data = self._attachment_command(CommandType.LIST_ATTACHMENTS, request, kind, "list attachments of")
+        try:
+            return ListAttachmentsResponse.model_validate(data).attachments
+        except ValidationError as exc:
+            raise AgentDispatchError(
+                f"{self._remote_connector_type}'s list_attachments answer is not readable by this SDK: {exc}"
+            ) from exc
+
+    def read_attachment(
+        self, kind: str, source_ref: str, attachment_id: str, *, max_bytes: int | None = None
+    ) -> AttachmentContent:
+        """Sent as ``read_attachment``. Over the limit: ``AttachmentTooLarge``, as in-process.
+
+        The limit is checked here again on what arrived: a far side that sent more is refused, never trusted.
+        """
+        limit = allowed_bytes(max_bytes)
+        request = ReadAttachmentRequest(kind=kind, source_ref=source_ref, attachment_id=attachment_id, max_bytes=limit)
+        data = self._attachment_command(CommandType.READ_ATTACHMENT, request, kind, "read attachments of")
+        try:
+            content = ReadAttachmentResponse.model_validate(data).content
+        except ValidationError as exc:
+            raise AgentDispatchError(
+                f"{self._remote_connector_type}'s read_attachment answer is not readable by this SDK"
+            ) from exc
+        if len(content.content) > limit:
+            raise AttachmentTooLarge(attachment_id, len(content.content), limit)
+        return content
 
     # ── bills ──────────────────────────────────────────────
 

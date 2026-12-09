@@ -17,6 +17,8 @@ twenty connectors do not each write their own TLS policy and token refresh:
   interface five connectors still extend;
 * :mod:`erp_connector_sdk.toolkit.countries` - ``country_code``, a country's name, alias or
   code read as ISO 3166-1 alpha-2 (needs ``pycountry``, imported when first used);
+* :mod:`erp_connector_sdk.toolkit.time_cursor` - a cursor read for an ERP that filters by
+  time of change only: ``modified:<UTC>`` cursors, held back to the read's start (0.13.0);
 * :mod:`erp_connector_sdk.toolkit.webhook_security` - what every webhook-receiving
   connector checks: an HMAC-SHA256 signature, a freshness window, and limits on a
   payload's size, depth and field count.

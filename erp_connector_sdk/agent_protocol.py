@@ -54,6 +54,11 @@ has a command or a reason it needs none:
                                ``REFUSED_UNSUPPORTED_KIND``, never a write it did not make.
 ``read_totals``                ``read_totals`` (1.3). A far side older than 1.3: the
                                remote adapter raises ``UnsupportedRecordKind``.
+``list_attachments``,          ``list_attachments`` and ``read_attachment`` (1.4). The
+``read_attachment``            bytes travel inline, base64, bounded
+                               (:mod:`erp_connector_sdk.attachments`); a file over the
+                               limit answers ``attachment_too_large``. A far side older
+                               than 1.4: the remote adapter raises ``UnsupportedRecordKind``.
 ``commit_sync_position``       ``commit_sync_position`` (1.1). The far side commits only
                                when this command arrives, never after a fetch on its
                                own.
@@ -98,7 +103,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-PROTOCOL_VERSION = "1.3"
+PROTOCOL_VERSION = "1.4"
 PROTOCOL_MAJOR = 1
 #: The HTTP header a peer states its protocol version in.
 PROTOCOL_HEADER = "X-Agent-Protocol"
@@ -140,6 +145,9 @@ class CommandType(StrEnum):
     READ_RECORD_CHANGES = "read_record_changes"
     WRITE_RECORD_STATUS = "write_record_status"
     READ_TOTALS = "read_totals"
+    # 1.4
+    LIST_ATTACHMENTS = "list_attachments"
+    READ_ATTACHMENT = "read_attachment"
 
 
 #: The commands each protocol version added, so a caller knows what an older peer lacks.
@@ -166,6 +174,7 @@ ADDED_IN: dict[str, tuple[CommandType, ...]] = {
     ),
     "1.2": (CommandType.TYPE_RECORDS,),
     "1.3": (CommandType.READ_RECORD_CHANGES, CommandType.WRITE_RECORD_STATUS, CommandType.READ_TOTALS),
+    "1.4": (CommandType.LIST_ATTACHMENTS, CommandType.READ_ATTACHMENT),
 }
 
 
@@ -207,6 +216,8 @@ ERROR_UNRESOLVED_VOUCHER = "unresolved_voucher"
 ERROR_NO_BILL_WRITER = "no_bill_writer"
 #: The far side is not licensed to run this connector, or has run out of connections.
 ERROR_NOT_LICENSED = "not_licensed"
+#: A file asked for is over the read's limit (1.4): refused, never cut short.
+ERROR_ATTACHMENT_TOO_LARGE = "attachment_too_large"
 
 
 def parse_protocol(value: str | None) -> tuple[int, int]:
@@ -271,6 +282,7 @@ def older_than(version: object, than: str) -> bool:
 
 __all__ = [
     "ADDED_IN",
+    "ERROR_ATTACHMENT_TOO_LARGE",
     "CONNECTION_FIELD",
     "CONNECTOR_FIELD",
     "ERROR_BILL_WRITE",

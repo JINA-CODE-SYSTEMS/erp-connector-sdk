@@ -1,10 +1,13 @@
-"""Examples of the purchase side's shapes (0.10.0), as JSON a connector's answer must match.
+"""Examples of the purchase side's shapes (0.10.0, 0.13.0), as JSON a connector's answer must match.
 
 Each file is one shape, the way the wire carries it, with made-up values:
 
 =================================  ==================================================
 ``purchase_bill``                  a purchase voucher with its header totals
 ``payment_with_payee_account``     a payment, and the bank account it was paid to
+``payment_settling_two_bills``     a payment that settles two bills (0.13.0): one named
+                                   by its id, one by the ERP's own reference
+``payment_settling_nothing``       an advance: a payment that settles no bill (0.13.0)
 ``supplier_with_two_bank_accounts`` a supplier and the two accounts it is paid into
 ``tombstone``                      a purchase voucher cancelled in the ERP
 ``totals_reply``                   the answer to ``read_totals``: two suppliers' totals
@@ -25,6 +28,8 @@ from typing import Any
 EXAMPLES: tuple[str, ...] = (
     "purchase_bill",
     "payment_with_payee_account",
+    "payment_settling_two_bills",
+    "payment_settling_nothing",
     "supplier_with_two_bank_accounts",
     "tombstone",
     "totals_reply",

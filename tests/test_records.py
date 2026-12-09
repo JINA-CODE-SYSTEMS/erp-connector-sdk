@@ -175,6 +175,8 @@ EXAMPLES: dict[str, records.BookRecord] = {
         gross_amount=Decimal("62.984"),
         # A sales voucher is not paid to a bank account; the field is here so the round trip covers it.
         payee_account=records.BankAccount(institution="Example Bank", iban="XX12EXMP00000000001234"),
+        # Nor does a sale settle a bill; here so the round trip covers it (0.13.0).
+        settles=[records.Settlement(document="inv-7", reference="S/0999", amount=Decimal("1.5"), extensions={"a": 1})],
     ),
 }
 

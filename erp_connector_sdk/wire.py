@@ -25,6 +25,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from erp_connector_sdk.agent_protocol import PROTOCOL_VERSION, CommandStatus
+from erp_connector_sdk.attachments import Attachment, AttachmentContent
 from erp_connector_sdk.bills import ExistingVendor, PurchaseVoucher
 from erp_connector_sdk.invoice import NormalisedInvoice
 from erp_connector_sdk.records import (
@@ -181,6 +182,8 @@ class ConnectorDescription(_Envelope):
     #: from an older far side.
     record_status_kinds: list[str] = Field(default_factory=list)
     books_totals_kinds: list[str] = Field(default_factory=list)
+    #: The kinds whose attached files the connector lists and reads (1.4). Empty from an older far side.
+    attachment_kinds: list[str] = Field(default_factory=list)
 
 
 class DescribeRequest(_Envelope):
@@ -309,6 +312,30 @@ class ReadTotalsRequest(_Envelope):
 
 class ReadTotalsResponse(_Envelope):
     totals: list[RecordTotal] = Field(default_factory=list)
+
+
+# ── list_attachments, read_attachment (1.4) ───────────────
+
+
+class ListAttachmentsRequest(_Envelope):
+    kind: str
+    source_ref: str = Field(..., min_length=1)
+
+
+class ListAttachmentsResponse(_Envelope):
+    attachments: list[Attachment] = Field(default_factory=list)
+
+
+class ReadAttachmentRequest(_Envelope):
+    kind: str
+    source_ref: str = Field(..., min_length=1)
+    attachment_id: str = Field(..., min_length=1)
+    #: The most bytes the caller takes; never above ``attachments.MAX_ATTACHMENT_BYTES``.
+    max_bytes: int | None = Field(default=None, ge=1)
+
+
+class ReadAttachmentResponse(_Envelope):
+    content: AttachmentContent
 
 
 # ── write_record ──────────────────────────────────────────
@@ -498,6 +525,10 @@ __all__ = [
     "ReadRecordsRequest",
     "ReadTotalsRequest",
     "ReadTotalsResponse",
+    "ListAttachmentsRequest",
+    "ListAttachmentsResponse",
+    "ReadAttachmentRequest",
+    "ReadAttachmentResponse",
     "TypeRecordsRequest",
     "TypeRecordsResponse",
     "TypedOutcome",

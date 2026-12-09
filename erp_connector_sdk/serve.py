@@ -61,6 +61,7 @@ from pydantic import ValidationError
 from erp_connector_sdk.adapter import BaseERPAdapter, PollSkipped, check_totals_request, read_without_warning
 from erp_connector_sdk.agent_protocol import (
     CALLER_PROTOCOL_FIELD,
+    ERROR_ATTACHMENT_TOO_LARGE,
     ERROR_BILL_WRITE,
     ERROR_DUPLICATE_BILL,
     ERROR_NO_BILL_WRITER,
@@ -69,6 +70,7 @@ from erp_connector_sdk.agent_protocol import (
     ERROR_UNSUPPORTED_RECORD_KIND,
     CommandType,
 )
+from erp_connector_sdk.attachments import AttachmentTooLarge, allowed_bytes
 from erp_connector_sdk.bills import BaseBillWriter, BillWriteError, DuplicateBillError, UnresolvedVoucher
 from erp_connector_sdk.records import ControlFacts, NotTypeable, RecordStream, RecordTombstone, UnsupportedRecordKind
 from erp_connector_sdk.types import ErrorPayload, StatusPayload
@@ -88,6 +90,10 @@ from erp_connector_sdk.wire import (
     ExtensionFieldsResponse,
     InvoiceStateRequest,
     InvoiceStateResponse,
+    ListAttachmentsRequest,
+    ListAttachmentsResponse,
+    ReadAttachmentRequest,
+    ReadAttachmentResponse,
     ReadRecordChangesPage,
     ReadRecordChangesRequest,
     ReadRecordsPage,
@@ -110,6 +116,8 @@ logger = logging.getLogger(__name__)
 
 #: The commands protocol 1.3 brought: whoever sends one speaks 1.3 at least.
 _SINCE_1_3 = frozenset({CommandType.READ_RECORD_CHANGES, CommandType.WRITE_RECORD_STATUS, CommandType.READ_TOTALS})
+#: The commands protocol 1.4 brought (0.13.0).
+_SINCE_1_4 = frozenset({CommandType.LIST_ATTACHMENTS, CommandType.READ_ATTACHMENT})
 
 #: Seconds an unused ``read_records`` position is kept.
 DEFAULT_PAGE_TTL = 300.0
@@ -154,6 +162,7 @@ def describe_adapter(code: str, adapter: Any, *, name: str = "", bill_writer: An
         control_facts=_described_facts(adapter),
         record_status_kinds=sorted(getattr(adapter, "record_status_kinds", ())),
         books_totals_kinds=sorted(getattr(adapter, "books_totals_kinds", ())),
+        attachment_kinds=sorted(getattr(adapter, "attachment_kinds", ())),
     )
 
 
@@ -228,9 +237,14 @@ class CommandAnswerer:
         except ValueError:
             return CommandResult.unsupported(command_type)
         # The caller's protocol, as it states it: an answer leaves out what it cannot read. A
-        # caller that states none speaks 1.2 or older, unless it sent a command 1.3 brought.
+        # caller that states none speaks 1.2 or older, unless it sent a command a later protocol brought.
         stated = payload.get(CALLER_PROTOCOL_FIELD) if isinstance(payload, dict) else None
-        peer = str(stated) if stated else (None if command in _SINCE_1_3 else "1.2")
+        if stated:
+            peer: str | None = str(stated)
+        elif command in _SINCE_1_4:
+            peer = None
+        else:
+            peer = "1.3" if command in _SINCE_1_3 else "1.2"
         try:
             with answering(peer):
                 return self._answer(command, adapter, payload, caller, description, bill_writer)
@@ -260,6 +274,8 @@ class CommandAnswerer:
             return CommandResult.succeeded(result)
         except PollSkipped as exc:
             return CommandResult.skipped(exc.reason)
+        except AttachmentTooLarge as exc:
+            return CommandResult.failed(ERROR_ATTACHMENT_TOO_LARGE, str(exc))
         except UnsupportedRecordKind as exc:
             return CommandResult.failed(ERROR_UNSUPPORTED_RECORD_KIND, str(exc))
         except _UnknownPageToken as exc:
@@ -524,6 +540,32 @@ class CommandAnswerer:
             raise BadRequest(str(exc)) from exc
         totals = adapter.read_totals(request.kind, request.period, request.group_by)
         return dump(ReadTotalsResponse(totals=totals))
+
+    # ── 1.4 ──────────────────────────────────────────────
+
+    @staticmethod
+    def _attachment_request(adapter: BaseERPAdapter, kind: str) -> None:
+        # Checked here, as for totals: an undeclared kind is unsupported_record_kind, never a call.
+        if not adapter.lists_attachments(kind):
+            raise UnsupportedRecordKind(adapter.connector_type or type(adapter).__name__, kind, "list attachments of")
+
+    @classmethod
+    def _list_attachments(cls, adapter: BaseERPAdapter, payload: dict) -> dict:
+        request = ListAttachmentsRequest.model_validate(payload)
+        cls._attachment_request(adapter, request.kind)
+        found = adapter.list_attachments(request.kind, request.source_ref)
+        return dump(ListAttachmentsResponse(attachments=found))
+
+    @classmethod
+    def _read_attachment(cls, adapter: BaseERPAdapter, payload: dict) -> dict:
+        request = ReadAttachmentRequest.model_validate(payload)
+        cls._attachment_request(adapter, request.kind)
+        limit = allowed_bytes(request.max_bytes)
+        content = adapter.read_attachment(request.kind, request.source_ref, request.attachment_id, max_bytes=limit)
+        if len(content.content) > limit:
+            # A connector that read past the limit is refused here too: the caller never gets more than it allowed.
+            raise AttachmentTooLarge(request.attachment_id, len(content.content), limit)
+        return dump(ReadAttachmentResponse(content=content))
 
 
 __all__ = [

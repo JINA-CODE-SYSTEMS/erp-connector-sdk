@@ -14,7 +14,8 @@ Two tiers of check run against **every registered ERP connector**:
   ``BaseERPAdapter`` subclass, declares capabilities, fetch + normalise,
   ``ERROR_WB`` declared exactly when ``write_error`` is overridden, and from 0.10.0
   each purchase-side flag exactly with its method: ``BOOKS_CURSOR``,
-  ``BOOKS_TOMBSTONES``, ``RECORD_STATUS_WB``, ``BOOKS_TOTALS``). These are
+  ``BOOKS_TOMBSTONES``, ``RECORD_STATUS_WB``, ``BOOKS_TOTALS``, and from 0.13.0
+  ``RECORD_ATTACHMENTS``). These are
   ENFORCED: a host's test of the gate fails if any connector regresses.
 
 * **ADOPTION** — the newer requirements (the ingestion mode and the finality
@@ -65,6 +66,7 @@ from erp_connector_sdk.adapter import (
     MC,
     NORMALISE,
     POLL,
+    RECORD_ATTACHMENTS,
     RECORD_STATUS_WB,
     STATUS_WB,
     BaseERPAdapter,
@@ -324,7 +326,7 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
         # A remote adapter's methods are the wire protocol's, and its flags are what the far
         # side's connector declares when asked (describe_connector), never the class's own:
         # the far side's connector is held to these checks where it runs.
-        for check in ("books_cursor", "record_status_writeback", "books_totals"):
+        for check in ("books_cursor", "record_status_writeback", "books_totals", "record_attachments"):
             add(check, BASELINE, True, "a remote adapter: the far side's connector declares these")
         add("books_tombstones", ADOPTION, True, "a remote adapter: the far side's connector declares these")
     elif is_sub:
@@ -343,6 +345,7 @@ def check_connector(host: GateHost, code: str) -> ConformanceReport:
             BASELINE,
             *_flag_method_kinds(adapter_cls, caps, BOOKS_TOTALS, "read_totals", "books_totals_kinds", TOTALS_KINDS),
         )
+        add("record_attachments", BASELINE, *_attachments_declared(adapter_cls, caps))
 
     # ADOPTION (advisory unless graduated)
     cap_md = (_sub_app_dir(adapter_cls) / "CAPABILITIES.md").exists()
@@ -533,6 +536,19 @@ def _flag_method_kinds(
     return (not problems), "; ".join(problems)
 
 
+def _attachments_declared(adapter_cls: type, caps: tuple[str, ...]) -> tuple[bool, str]:
+    """``RECORD_ATTACHMENTS``, both of its methods and ``attachment_kinds`` (0.13.0): all or none."""
+    ok, detail = _flag_method_kinds(
+        adapter_cls, caps, RECORD_ATTACHMENTS, "list_attachments", "attachment_kinds", KNOWN_KINDS
+    )
+    declared = RECORD_ATTACHMENTS in caps
+    reads = getattr(adapter_cls, "read_attachment", None) is not BaseERPAdapter.read_attachment
+    if declared != reads:
+        more = f"RECORD_ATTACHMENTS declared={declared} but read_attachment overridden={reads}"
+        return False, f"{detail}; {more}" if detail else more
+    return ok, detail
+
+
 def _control_facts_declared(adapter_cls: type, caps: tuple[str, ...]) -> tuple[bool, str]:
     """Does a books connector, and only one, state its control facts? ``ControlFacts()`` states none, and passes."""
     books = BOOKS_READ in caps or BOOKS_WRITE in caps
@@ -582,6 +598,7 @@ ALL_CHECK_IDS: tuple[str, ...] = (
     "books_tombstones",
     "record_status_writeback",
     "books_totals",
+    "record_attachments",
     "capabilities_md",
     "finality_hook",
     "ingestion_declared",
@@ -693,6 +710,10 @@ CHECK_DESCRIPTIONS: dict[str, str] = {
     ),
     "books_totals": (
         "Declares `BOOKS_TOTALS`, overrides `read_totals` and names `books_totals_kinds` — all three or none"
+    ),
+    "record_attachments": (
+        "Declares `RECORD_ATTACHMENTS`, overrides `list_attachments` and `read_attachment` and names "
+        "`attachment_kinds` — all or none"
     ),
     "capabilities_md": "Ships a `CAPABILITIES.md` declaration",
     "finality_hook": "Overrides `is_dispatchable` — never dispatches a non-final document",

@@ -3,6 +3,51 @@
 Every release is a tag, `v<version>`, and a tag is never moved. What a version
 number promises is in the README, under *What a version number promises*.
 
+## 0.13.0
+
+What a payment settles, files attached to a record, and fields a host keeps; protocol 1.4
+adds two commands. Every change is an addition.
+
+### Added
+
+- **`VoucherRecord.settles`**: a list of `records.Settlement`
+  (`document`, the settled voucher's `source_ref`; or `reference`, the ERP's own name for
+  it when it has no id; and `amount`, what the payment applied). Empty when a payment
+  settles nothing or the ERP does not say. A later field of protocol 1.4: a peer of 1.3 or
+  older is sent none, and `RemoteAdapter.write_record` refuses by name to write a record
+  that carries some to a far side older than 1.4. Later fields now each name the protocol
+  that brought them (`_later_field_protocols`, `fields_lost_to(peer)`). Conformance
+  examples `payment_settling_two_bills` and `payment_settling_nothing`.
+- **Files attached to a record**: `erp_connector_sdk.attachments`
+  (`Attachment`, `AttachmentContent`, `AttachmentTooLarge`, `MAX_ATTACHMENT_BYTES` = 5 MiB,
+  `allowed_bytes`, `check_size`, `read_bounded`); the flag `RECORD_ATTACHMENTS` with
+  `attachment_kinds`, `lists_attachments`, `list_attachments` and `read_attachment` on the
+  adapter; the commands `list_attachments` and `read_attachment` (protocol 1.4), the error
+  code `attachment_too_large`, and `ConnectorDescription.attachment_kinds`. The bytes travel
+  inline as base64, never as a link. A file over the limit is refused, never cut; the
+  answerer and the remote adapter check the limit again on what the connector or the far
+  side sent. A far side older than 1.4 raises `UnsupportedRecordKind`. The gate's new
+  BASELINE check `record_attachments` holds the flag, both methods and the kinds together.
+- **Fields a host keeps for a record**: the port
+  `host.install_record_extras` (`extras(connection_id, kind, source_ref, revision)`), and
+  one merge step for every connector: a typed record of a connection opened through
+  `authenticate_connection` carries the host's values under `extensions["host"]`
+  (`records.HOST_EXTENSIONS_KEY`), never over the ERP's own keys and never over a key a
+  connector set. `adapter.with_host_extras` and `connection_of` for a caller typing a
+  stored record. A remote adapter merges this side's values, not the far side's. A port that
+  raises is logged and the record is read without them. With no host: unchanged.
+
+- **`toolkit.time_cursor`**: the cursor read of an ERP that can only filter by time of
+  change (`changes_by_time`, `cursor_at`, `cursor_time`). The cursor is `modified:<UTC>`;
+  the next one is the latest change seen, never later than five minutes before the read
+  began, because such lists are not paged in order of change. Written once for the readers
+  that read from a cursor in this release.
+
+### Protocol
+
+- 1.4: `list_attachments`, `read_attachment`. A caller that states no protocol and sends a
+  1.3 command is answered as 1.3.
+
 ## 0.12.0
 
 The MCP layer's write tools, off unless a host and a connection both allow them. Every change

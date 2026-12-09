@@ -656,7 +656,7 @@ def test_a_record_an_older_far_side_cannot_hold_is_refused_by_name_and_its_revis
     adapter.write_record(plain, WriteKey(source_connector="b", kind=SUPPLIER, source_ref="s"))
     (written,) = [p for p in sent if "record" in p]
     assert "revision" not in written["record"], "the source's revision means nothing to an older target"
-    assert written["caller_protocol"] == "1.3"
+    assert written["caller_protocol"] == "1.4"
 
 
 def test_no_account_number_in_the_text_of_a_bad_request_inside_an_envelope():

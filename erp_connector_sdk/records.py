@@ -94,6 +94,20 @@ A bank account's number is in the typed record whole, because a payment cannot b
 checked against less. Everywhere else (a ``repr``, a log line, an error's text) it
 is shown by its last four characters only (:func:`last_four`).
 
+Fields a host keeps (0.13.0)
+----------------------------
+What an ERP cannot hold, a host may keep itself, keyed by a record's ``source_ref``. Once
+it installs :func:`erp_connector_sdk.host.install_record_extras`, every reader's typed
+record carries those values under ``extensions["host"]`` (:data:`HOST_EXTENSIONS_KEY`),
+beside the ERP's own keys and never over them.
+
+What a payment settles (0.13.0)
+-------------------------------
+A payment or a receipt names the documents it settles (``VoucherRecord.settles``), each a
+:class:`Settlement`: the settled voucher's ``source_ref`` where the ERP links them by id, or
+the ERP's own reference where it has none, and the amount applied. Protocol 1.4 carries it;
+an older peer is sent none.
+
 VERSION 1. The shapes are being settled against two real ERPs. A field
 found missing there is added; ``extensions`` carries it until then.
 """
@@ -368,24 +382,38 @@ class ItemLedgers(_Part):
 # ── the six typed shapes ─────────────────────────────────
 
 
-# ── what a peer older than protocol 1.3 can read (0.10.0) ──
+# ── what an older peer can read (0.10.0, 0.13.0) ──
 
 #: The protocol that first carries the fields 0.10.0 added to shapes older peers already know.
 LATER_FIELDS_PROTOCOL = "1.3"
+#: The key of ``extensions`` under which a typed record carries the fields its host keeps for it
+#: (0.13.0, :func:`erp_connector_sdk.host.install_record_extras`). No connector writes it.
+HOST_EXTENSIONS_KEY = "host"
+
+#: The protocol that first carries the fields 0.13.0 added (a payment's ``settles``).
+SETTLES_PROTOCOL = "1.4"
 #: The key of a serialisation context naming the protocol the reader of the output speaks.
 PEER_PROTOCOL = "peer_protocol"
 
 
 class _LaterFields(BaseModel):
-    """A shape that gained fields in 0.10.0, which a peer of 0.9.0 or older refuses (``extra="forbid"``).
+    """A shape that gained fields after peers already knew it, which an older peer refuses (``extra="forbid"``).
 
     Serialised, a field named in ``_later_fields`` is left out when it holds its default, so an
     older peer reads what never used it; and left out whatever it holds when the serialisation
-    context names a peer older than protocol 1.3 (``{PEER_PROTOCOL: "1.2"}``): such a peer
-    cannot hold it. A reader of this SDK restores the default either way.
+    context names a peer older than the protocol that brought the field (``{PEER_PROTOCOL: "1.2"}``):
+    such a peer cannot hold it. A field came with protocol 1.3 (0.10.0) unless
+    ``_later_field_protocols`` names another. A reader of this SDK restores the default either way.
     """
 
     _later_fields: ClassVar[frozenset[str]] = frozenset()
+    #: The protocol each later field came with, where it is not :data:`LATER_FIELDS_PROTOCOL` (0.13.0).
+    _later_field_protocols: ClassVar[dict[str, str]] = {}
+
+    @classmethod
+    def later_field_protocol(cls, name: str) -> str:
+        """The protocol that first carries the later field *name*."""
+        return cls._later_field_protocols.get(name, LATER_FIELDS_PROTOCOL)
 
     @model_serializer(mode="wrap")
     def _leave_later_fields_out(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo) -> Any:
@@ -393,21 +421,28 @@ class _LaterFields(BaseModel):
         if not isinstance(data, dict) or not self._later_fields:
             return data
         context = info.context if isinstance(info.context, dict) else {}
-        older = PEER_PROTOCOL in context and older_than(context[PEER_PROTOCOL], LATER_FIELDS_PROTOCOL)
+        peer = context.get(PEER_PROTOCOL) if PEER_PROTOCOL in context else None
         fields = type(self).model_fields
         for name in self._later_fields:
-            if name in data and (older or getattr(self, name) == fields[name].get_default(call_default_factory=True)):
+            if name not in data:
+                continue
+            older = peer is not None and older_than(peer, self.later_field_protocol(name))
+            if older or getattr(self, name) == fields[name].get_default(call_default_factory=True):
                 del data[name]
         return data
 
     def later_fields_set(self) -> list[str]:
-        """The 0.10.0 fields this record holds away from their defaults: what a peer older than 1.3 would lose."""
+        """The later fields this record holds away from their defaults: what a peer older than 1.3 would lose."""
         fields = type(self).model_fields
         return [
             n
             for n in sorted(self._later_fields)
             if getattr(self, n) != fields[n].get_default(call_default_factory=True)
         ]
+
+    def fields_lost_to(self, peer: str) -> list[str]:
+        """The later fields this record holds away from their defaults that a peer of protocol *peer* cannot hold."""
+        return [n for n in self.later_fields_set() if older_than(peer, self.later_field_protocol(n))]
 
 
 class _Record(_LaterFields):
@@ -643,6 +678,28 @@ class Posting(_Part):
     narration: str = ""
 
 
+class Settlement(_Part):
+    """One document a payment settles, in whole or in part (0.13.0).
+
+    ``document`` is the ``source_ref`` of the voucher settled, when the ERP links the payment to
+    it by id. Where the ERP names the settled bill by a reference of its own and no id (Tally's
+    bill-wise ``NAME``), ``reference`` holds that text and ``document`` is ``None``: matching it
+    to a voucher is the host's call, never guessed here. ``amount`` is what this payment applied
+    to it, in the payment's currency, as the ERP states it; ``None`` when the ERP states none.
+    """
+
+    document: str | None = Field(default=None, description="``source_ref`` of the voucher settled")
+    reference: str = Field(default="", description="The ERP's own reference for it, when it has no id")
+    amount: Decimal | None = Field(default=None, gt=0, description="What this payment applied to it")
+    extensions: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _names_a_document(self) -> Settlement:
+        if not (self.document or self.reference):
+            raise ValueError("a settlement names the document it settles: a document or a reference")
+        return self
+
+
 class VoucherRecord(_Record):
     """Any posted transaction. Its ledger postings balance, to the currency's minor unit.
 
@@ -651,11 +708,14 @@ class VoucherRecord(_Record):
     tax, ``tax_amount``, ``gross_amount`` with tax. ``None`` when the ERP states none; never
     worked out here. A line's ``amount`` is always net of tax, and its tax is ``tax_amount``.
     ``payee_account`` is the bank account a payment was made to, when the ERP records one.
+    ``settles`` (0.13.0) names the documents a payment or a receipt settles, each with what it
+    applied: empty when it settles none, or the ERP does not say.
     """
 
     _later_fields: ClassVar[frozenset[str]] = frozenset(
-        {"revision", "net_amount", "tax_amount", "gross_amount", "payee_account"}
+        {"revision", "net_amount", "tax_amount", "gross_amount", "payee_account", "settles"}
     )
+    _later_field_protocols: ClassVar[dict[str, str]] = {"settles": SETTLES_PROTOCOL}
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -672,6 +732,9 @@ class VoucherRecord(_Record):
     tax_amount: Decimal | None = Field(default=None, description="The document's tax, as stated")
     gross_amount: Decimal | None = Field(default=None, description="Net plus tax, as stated")
     payee_account: BankAccount | None = Field(default=None, description="Where a payment was paid to")
+    settles: list[Settlement] = Field(
+        default_factory=list, description="The documents this payment or receipt settles (0.13.0)"
+    )
 
     @model_validator(mode="after")
     def _postings_balance(self) -> VoucherRecord:
@@ -1068,9 +1131,12 @@ __all__ = [
     "FROM_THE_START",
     "GROUP_BYS",
     "GROUP_BY_PARTY",
+    "HOST_EXTENSIONS_KEY",
     "LATER_FIELDS_PROTOCOL",
     "PEER_PROTOCOL",
     "REFUSED_CHANGED",
+    "SETTLES_PROTOCOL",
+    "Settlement",
     "STATUS_SEVERITIES",
     "StatusSeverity",
     "TOTALS_KINDS",

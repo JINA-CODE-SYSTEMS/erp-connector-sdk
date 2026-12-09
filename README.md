@@ -63,6 +63,11 @@ can do better:
   source_ref, status)` writes a host's status onto a supplier or a purchase
   voucher; `read_totals(kind, period)` answers the ERP's own per-party totals. See
   [The purchase side](#the-purchase-side-changes-bank-accounts-statuses-and-totals).
+- 0.13.0: a payment names the documents it settles (`VoucherRecord.settles`); a
+  connector that declares `RECORD_ATTACHMENTS` lists and reads the files attached to
+  a record; and a host hands back fields it keeps for a record the ERP cannot hold
+  (`host.install_record_extras`), under `extensions["host"]`. See
+  [Settled bills, attached files and fields a host keeps](#settled-bills-attached-files-and-fields-a-host-keeps).
 
 The flags, in one line each:
 
@@ -631,6 +636,34 @@ print(supplier.name, [account.masked() for account in supplier.bank_accounts])
 print(example("totals_reply").totals[0].gross, "for", example("totals_reply").totals[0].party)
 ```
 
+## Settled bills, attached files and fields a host keeps
+
+From 0.13.0 (protocol 1.4):
+
+- **What a payment settles.** `VoucherRecord.settles` is a list of `Settlement(document,
+  reference, amount)`: the settled voucher's `source_ref` where the ERP links them by id,
+  or the ERP's own reference where it has none (Tally's bill-wise name), and what the
+  payment applied to it. Matching a reference to a voucher is the host's call. A peer
+  older than 1.4 is sent none, and a write of a record that carries some to a far side
+  older than 1.4 is refused by name. Examples: `payment_settling_two_bills`,
+  `payment_settling_nothing`.
+- **Files attached to a record.** With `RECORD_ATTACHMENTS` and `attachment_kinds`,
+  `list_attachments(kind, source_ref)` answers `Attachment` descriptions (id, file name,
+  content type, size) and `read_attachment(kind, source_ref, attachment_id,
+  max_bytes=None)` answers `AttachmentContent`, the file whole. The bytes travel inline,
+  base64, never as a link: an ERP's download link carries the connection's access, and a
+  link of the host's own would mean keeping the file. A file has a ceiling,
+  `attachments.MAX_ATTACHMENT_BYTES` (5 MiB, so it fits an 8 MiB command body after
+  base64); a caller may ask for less. Over the limit is `AttachmentTooLarge`, never a
+  truncated file. A connector reads its download through `attachments.read_bounded`.
+- **Fields a host keeps.** What an ERP cannot hold (a field Xero has no place for, a note
+  a Tally ledger cannot carry), a host may keep itself, keyed by the record's `source_ref`.
+  `host.install_record_extras(extras)` with `extras(connection_id, kind, source_ref,
+  revision)` answering a mapping, and every typed record of a connection opened through
+  `authenticate_connection` carries it under `extensions["host"]`, beside the ERP's own
+  keys and never over them. No connector does anything for it. Storage and screens are
+  the host's.
+
 ## Trying the examples with no Plainbooks
 
 Plainbooks is made up, so nothing answers at `api.plainbooks.example`. This
@@ -815,11 +848,11 @@ Against a real far side the host's half is the same, with
 no `session`. The host's code does not change between an in-process adapter
 and a remote one, and only the base URL changes between a gateway in front of
 several agents and an agent reached directly. Each call is a command of the
-wire protocol (`erp_connector_sdk.agent_protocol`, version 1.3), with the shapes
+wire protocol (`erp_connector_sdk.agent_protocol`, version 1.4), with the shapes
 in `erp_connector_sdk.wire`: whole books are read in pages, typed in batches by
 the far side's connector and written one record at a time; a cursor read, a
-record status and totals are commands of their own (1.3), which a 1.2 far side
-answers `unsupported`, never with a wrong success; a skipped poll is
+record status and totals are commands of their own (1.3), and so are listing and
+reading attached files (1.4), which an older far side answers `unsupported`, never with a wrong success; a skipped poll is
 raised again as `PollSkipped`; a bill writer is `adapter.bill_writer()`. ERP
 credentials never cross the wire: the far side keeps its own.
 
@@ -1062,6 +1095,7 @@ host.reset_metric_emitter()
 | `install_change_taker` | hear that a poll found a changed document, to reprocess it or tell someone | nobody is told |
 | `install_writeback_auditor` | keep an audit trail of what was written back to whose ERP | a log line |
 | `install_document_holder` | hand back a document the host kept (a file a user uploaded) to the connector that reads it | nothing kept |
+| `install_record_extras` | hand back fields the host keeps for a record the ERP cannot hold; every typed record carries them under `extensions["host"]` (0.13.0) | records as the ERP holds them |
 | `install_list_store` | capped queues, for an ERP whose own client calls in for work | lists in this process |
 | `install_party_resolver` | the issuing business's identity (tax number, address) when the ERP does not carry it on the invoice | nothing known |
 | `install_agent_commander` | reach connectors that run somewhere else; `remote.HttpsCommander` is one | no far side can be reached |

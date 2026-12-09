@@ -29,6 +29,8 @@ plain strings so a declaration needs nothing but this module.
   purchase voucher (``write_record_status``, ``record_status_kinds``) (0.10.0).
 * ``BOOKS_TOTALS``: answers per-party totals of a voucher type for a period
   (``read_totals``, ``books_totals_kinds``) (0.10.0).
+* ``RECORD_ATTACHMENTS``: lists the files attached to a record and reads one
+  (``list_attachments``, ``read_attachment``, ``attachment_kinds``) (0.13.0).
 """
 
 from __future__ import annotations
@@ -108,6 +110,10 @@ RECORD_STATUS_WB = "RECORD_STATUS_WB"
 # ERP's own report: ``read_totals`` overridden and ``books_totals_kinds`` named, all
 # three together. A host compares them with what it read, to know the read is whole.
 BOOKS_TOTALS = "BOOKS_TOTALS"
+# The connector lists the files attached to a record of the books and reads one, whole
+# and bounded (``erp_connector_sdk.attachments``): ``list_attachments`` and
+# ``read_attachment`` overridden and ``attachment_kinds`` named, all together (0.13.0).
+RECORD_ATTACHMENTS = "RECORD_ATTACHMENTS"
 
 __all__ = [
     "BOOKS_CURSOR",
@@ -127,6 +133,7 @@ __all__ = [
     "MC",
     "NORMALISE",
     "POLL",
+    "RECORD_ATTACHMENTS",
     "RECORD_STATUS_WB",
     "SELLER_ADDR_PER_INVOICE",
     "STATUS_WB",
