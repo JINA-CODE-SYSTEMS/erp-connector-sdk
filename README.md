@@ -563,7 +563,7 @@ half, and check that what it read is complete.
   read started, so of two overlapping reads the slower never moves it back. A
   connector writes its read as a generator that `return`s the next cursor. A read
   without a cursor is as before. `read_records(kind, since=...)` still works and
-  warns: it is removed in 0.11.0. `stream.complete` says whether the read reached
+  warns: it is removed in 0.12.0. `stream.complete` says whether the read reached
   the end of what changed; a read that stopped short keeps its cursor.
 - **A revision on every record.** Every typed record and every tombstone carries
   `revision`, the ERP's own change counter for that record (Tally's alteration id,
@@ -837,6 +837,94 @@ answers every connector it runs: a `wire.DescribeResponse` of one
 A host may instead install a commander once for every remote adapter, through
 the port `erp_connector_sdk.host.install_agent_commander`.
 
+## Tools for an assistant: the Model Context Protocol
+
+An assistant that speaks the Model Context Protocol (MCP) calls tools.
+`erp_connector_sdk.mcp` offers the contract's reads as tools, and it is one
+layer for every connector: a tool is answered by one of the shared commands, so
+whatever answers `read_records` is read through the same tool. Nothing in it
+knows an ERP, and it adds no dependency.
+
+| Tool | Command behind it |
+| --- | --- |
+| `list_connections` | none: what the host says the caller has |
+| `describe_connector` | `describe_connector` |
+| `health_check` | `health_check` |
+| `read_records` | `read_records`, then `type_records` unless `raw` is asked for |
+| `read_record_changes` | `read_record_changes`, then `type_records` unless `raw` is asked for |
+| `read_totals` | `read_totals` |
+| `fetch_invoice` | `fetch_invoice` |
+
+Every tool reads. None writes to an ERP.
+
+`McpServer` is the protocol and nothing else: it opens no socket. A host hands
+`handle(message, headers=...)` one decoded JSON-RPC message, and sends back the
+`McpReply` it gets (an HTTP status and a JSON body, or no body for a
+notification) with whatever transport it runs. The host gives it two callables:
+`run(command_type, payload)`, which answers one command for the caller the host
+has already authenticated, and `connections()`, that caller's connections, each
+holding at least `id` and `connector`. Authentication, limits and audit stay the
+host's, as for any other command; what `connections()` answers is shown to the
+assistant as it is, so it holds no credential.
+
+<!-- run: mcp -->
+```python
+import plainbooks_offline  # noqa: F401  (Plainbooks' API answered from the fixtures)
+
+from erp_connector_sdk.mcp import McpServer
+from erp_connector_sdk.serve import CommandAnswerer
+from plainbooks.books import PlainbooksBooksAdapter
+
+adapter = PlainbooksBooksAdapter()
+adapter.authenticate({"api_token": "token-from-the-host-store"}, connection_id="connection-1")
+answerer = CommandAnswerer()
+
+
+def run(command_type: str, payload: dict):
+    """One command for this caller. A host with several connections picks the adapter by the payload."""
+    return answerer.answer(adapter, command_type, payload, caller="this-caller")
+
+
+server = McpServer(
+    run,
+    lambda: [{"id": "connection-1", "connector": "plainbooks"}],
+    name="example-host",
+    version="1.0.0",
+)
+
+# What an MCP client sends, as the host's HTTP handler hands it on.
+reply = server.handle(
+    {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "read_records", "arguments": {"connection": "connection-1", "kind": "customer"}},
+    }
+)
+page = reply.body["result"]["structuredContent"]
+print(reply.status, page["form"], page["count"])
+for record in page["records"]:
+    print(record.get("name") or record["not_typeable"])
+```
+
+Reads are paged: a page holds 25 records unless the assistant asks for another
+size, 100 at most (`McpServer(max_page=...)` lowers that), and `next_page_token`
+gets the next one. A typed read is two commands, the read and its typing; where
+the far side refuses to type, the raw records are shown and `form` says `raw`.
+A tool that cannot answer (an unknown connection, arguments it does not take, a
+command that failed) answers an error result that says why, so the assistant can
+correct itself; only a call naming no tool of the server is a protocol error.
+
+Two generations of the protocol are answered from the same address. A client
+that opens with `initialize` is served as revisions 2025-03-26 to 2025-11-25
+describe. A client that names the protocol version in each request's `_meta` is
+served statelessly, as revision 2026-07-28 describes: no handshake, no session,
+`server/discover` in place of `initialize`. Over HTTP, pass the request's
+headers: a stateless request whose `MCP-Protocol-Version`, `Mcp-Method` or
+`Mcp-Name` header is missing or disagrees with its body is refused. Answers are
+plain JSON; the server never opens a stream, so a host answers `405` to a `GET`
+on the address.
+
 ## Using ready-made connectors: the hosted service
 
 You do not have to write or run a connector yourself. We run ready-made
@@ -983,11 +1071,11 @@ pip install erp-connector-sdk
 Or from a git tag, which is the same code as the PyPI version of that number:
 
 ```
-pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.10.1"
+pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.11.0"
 ```
 
 An application pins a tag exactly. A library that depends on the SDK declares
-a version range, e.g. `erp-connector-sdk>=0.10,<0.11`.
+a version range, e.g. `erp-connector-sdk>=0.11,<0.12`.
 
 Optional extras: `cassettes` (recorded HTTP fixtures, through vcrpy) and
 `countries` (reading a country out of free text, through pycountry).
@@ -1013,9 +1101,9 @@ From 1.0 the usual rule applies: only a major release breaks anything.
 
 | Name | Use instead | Kept until |
 | --- | --- | --- |
-| `read_records(kind, since=...)` | `read_records(kind, cursor=...)`, where the connector declares `BOOKS_CURSOR` | 0.11.0 |
+| `read_records(kind, since=...)` | `read_records(kind, cursor=...)`, where the connector declares `BOOKS_CURSOR` | 0.12.0 |
 
-Passing `since` warns with a `DeprecationWarning` that names `cursor` and 0.11.0, pointing at
+Passing `since` warns with a `DeprecationWarning` that names `cursor` and 0.12.0, pointing at
 the line that passed it. A connector's own `read_records` may keep its `since` parameter
 until then; it is still handed the value.
 

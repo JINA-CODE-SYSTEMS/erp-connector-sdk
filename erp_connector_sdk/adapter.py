@@ -99,7 +99,7 @@ from erp_connector_sdk.versions import SourceVersion
 logger = logging.getLogger(__name__)
 
 #: The release that stops taking ``read_records(kind, since=...)``.
-SINCE_REMOVED_IN = "0.11.0"
+SINCE_REMOVED_IN = "0.12.0"
 _CURSOR = "cursor"
 
 
@@ -689,7 +689,7 @@ class BaseERPAdapter(abc.ABC):
 
         **Without one**, the read yields raw records only, never a tombstone, as before 0.10.0.
 
-        *since* is deprecated (0.10.0) and removed in 0.11.0: it narrowed the read to
+        *since* is deprecated (0.10.0) and removed in 0.12.0: it narrowed the read to
         records changed at or after that moment, for an ERP that could say, and many
         could not. Passing it warns. A cursor read takes no *since*.
 

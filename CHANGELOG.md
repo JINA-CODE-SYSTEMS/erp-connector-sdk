@@ -3,6 +3,34 @@
 Every release is a tag, `v<version>`, and a tag is never moved. What a version
 number promises is in the README, under *What a version number promises*.
 
+## 0.11.0
+
+Tools for an assistant: a Model Context Protocol server over the shared commands. Every
+change is an addition.
+
+### Added
+
+- **`erp_connector_sdk.mcp`: one MCP layer for every connector.** `McpServer(run, connections,
+  name=..., version=...)` answers the Model Context Protocol's `tools/list` and `tools/call` with
+  seven tools, each answered by a shared command a host runs: `list_connections`,
+  `describe_connector`, `health_check`, `read_records`, `read_record_changes`, `read_totals` and
+  `fetch_invoice`. Every tool reads; none writes to an ERP. Nothing in the layer knows an ERP, it
+  opens no socket and it adds no dependency: `handle(message, headers=...)` takes one decoded
+  JSON-RPC message and answers an `McpReply` (HTTP status and body) for the host's own transport.
+  See the README, under *Tools for an assistant*.
+- Reads are typed by the far side's connector unless `raw` is asked for, in pages of 25 records
+  (100 at most, lower with `max_page`). A tool that cannot answer says why in an error result.
+- Both generations of the protocol are answered: the `initialize` handshake of revisions
+  2025-03-26 to 2025-11-25, and the stateless requests of 2026-07-28 (`server/discover`, the
+  protocol version in each request's `_meta`, the `MCP-Protocol-Version`, `Mcp-Method` and
+  `Mcp-Name` headers checked against the body).
+
+### Changed
+
+- **`read_records(kind, since=...)` is kept one release longer: it is removed in 0.12.0, not
+  0.11.0.** 0.10.0 said 0.11.0. This release removes nothing; the `DeprecationWarning` now names
+  0.12.0.
+
 ## 0.10.1
 
 Two fixes from a security review, and the package on PyPI. Nothing is added to the contract.

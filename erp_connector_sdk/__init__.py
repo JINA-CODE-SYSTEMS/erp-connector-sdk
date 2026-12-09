@@ -23,6 +23,8 @@ for. This package is everything it may depend on:
   :mod:`erp_connector_sdk.wire` - the shapes each of its commands carries;
 * :mod:`erp_connector_sdk.remote` - ``RemoteAdapter`` and ``HttpsCommander``: a host reaches such a
   connector with this package alone; :mod:`erp_connector_sdk.serve` - the far side's answering;
+* :mod:`erp_connector_sdk.mcp` - the reads as tools for an assistant: a Model Context Protocol server over
+  the shared commands, one layer for every connector (0.11.0);
 * :mod:`erp_connector_sdk.adapter` - ``BaseERPAdapter``, the class every connector extends;
 * :mod:`erp_connector_sdk.normaliser` - ``BaseNormaliser``, the class every normaliser extends;
 * :mod:`erp_connector_sdk.review_flags` - how a connector says a person must look at something;

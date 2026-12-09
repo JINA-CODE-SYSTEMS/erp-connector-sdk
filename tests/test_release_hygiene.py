@@ -686,6 +686,18 @@ def test_readme_remote_example_runs(tmp_path):
     ]
 
 
+def test_readme_mcp_example_runs(tmp_path):
+    """The README's MCP server over a CommandAnswerer: one tool call, typed, as an assistant would get it."""
+    runs = _readme_tree(tmp_path)
+    for name in ("McpServer(", "CommandAnswerer(", "server.handle("):
+        assert name in runs["mcp"], name
+    assert _run_readme(tmp_path, runs["mcp"]) == [
+        "200 typed 2",
+        "Example Customer Ltd",
+        "it is archived in Plainbooks",
+    ]
+
+
 def test_readme_outbound_example_runs(tmp_path):
     """The README's outbound checks answer what it says they answer, in both modes."""
     runs = _readme_tree(tmp_path)
