@@ -17,7 +17,10 @@ runs. The host gives the server two callables:
   least ``id`` and ``connector``. Whatever else it holds is shown to the assistant as it is,
   so it must hold no credential.
 
-Every tool here reads. None writes to an ERP.
+Seven tools read, and they are always offered. Four write (a record of the books, a status on
+one, a status or an error on an invoice), and they are off unless two things are both true: the
+host built the server with ``writes=True``, and the connection a call names says ``"writes":
+true`` in what ``connections()`` answers. A host that never passes ``writes`` offers reads only.
 
 Two generations of the protocol are answered from the same address. A client that opens with
 ``initialize`` is served as revisions 2025-03-26 to 2025-11-25 describe. A client that sends
@@ -29,6 +32,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import datetime as _dt
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -42,7 +46,8 @@ from erp_connector_sdk.agent_protocol import (
     CommandStatus,
     CommandType,
 )
-from erp_connector_sdk.records import KNOWN_KINDS
+from erp_connector_sdk.records import KNOWN_KINDS, RECORD_KINDS, STATUS_SEVERITIES
+from erp_connector_sdk.types import ErrorType
 from erp_connector_sdk.wire import MAX_TYPE_RECORDS, CommandResult
 
 #: The revision served without a handshake: each request names it in ``_meta``.
@@ -73,12 +78,24 @@ MAX_PAGE = 100
 #: How long a client may keep the tool list and the discovery answer, in milliseconds.
 CACHE_MS = 300_000
 
-DEFAULT_INSTRUCTIONS = (
+_GUIDE = (
     "Reads accounting data from the ERP systems connected to this account. Call list_connections first: "
     "every other tool takes the id of one connection. describe_connector says what a connection's "
-    "connector can read. Reads are paged: pass next_page_token back to get the next page. No tool "
-    "here changes anything in an ERP."
+    "connector can read. Reads are paged: pass next_page_token back to get the next page."
 )
+DEFAULT_INSTRUCTIONS = _GUIDE + " No tool here changes anything in an ERP."
+
+#: Added to the instructions of a server that offers the write tools.
+WRITE_INSTRUCTIONS = (
+    " The write tools change the ERP's books. Use one only when the person asked for that change, say what "
+    "you are about to write before you write it, and never write to try something out. A connection takes "
+    "writes only where list_connections shows writes true."
+)
+#: What a write names as its source when the assistant names none: the key that makes a repeated write the same write.
+DEFAULT_WRITE_SOURCE = "assistant"
+#: The field of a connection (in what ``connections()`` answers) that lets the write tools write to it.
+WRITES_FIELD = "writes"
+ERROR_WRITES_NOT_ALLOWED = "writes_not_allowed"
 
 Run = Callable[[str, dict[str, Any]], CommandResult]
 Connections = Callable[[], list[dict[str, Any]]]
@@ -113,6 +130,8 @@ class _Tool:
     properties: dict[str, dict[str, Any]]
     required: tuple[str, ...]
     call: Callable[[dict[str, Any]], dict[str, Any]]
+    #: ``None`` for a tool that reads. For one that writes: whether a write can replace what was there.
+    destructive: bool | None = None
 
     def listed(self) -> dict[str, Any]:
         return {
@@ -125,7 +144,11 @@ class _Tool:
                 "required": list(self.required),
                 "additionalProperties": False,
             },
-            "annotations": {"title": self.title, "readOnlyHint": True},
+            "annotations": (
+                {"title": self.title, "readOnlyHint": True}
+                if self.destructive is None
+                else {"title": self.title, "readOnlyHint": False, "destructiveHint": self.destructive}
+            ),
         }
 
 
@@ -168,9 +191,15 @@ class McpServer:
         name: str,
         version: str,
         title: str = "",
-        instructions: str = DEFAULT_INSTRUCTIONS,
+        instructions: str = "",
         max_page: int = MAX_PAGE,
+        writes: bool = False,
+        now: Callable[[], _dt.datetime] | None = None,
     ) -> None:
+        """*writes*: offer the write tools. Each call is still refused unless its connection says
+        ``"writes": true``. *instructions*: what the assistant is told about the server; the default says
+        how to use the tools, and what to hold to before writing when *writes* is on. *now*: the time a
+        status is stamped with (default: the clock, UTC)."""
         if not 1 <= max_page <= min(MAX_PAGE, MAX_TYPE_RECORDS):
             raise ValueError(f"max_page is from 1 to {min(MAX_PAGE, MAX_TYPE_RECORDS)}")
         self._run = run
@@ -178,9 +207,11 @@ class McpServer:
         self._info: dict[str, Any] = {"name": name, "version": version}
         if title:
             self._info["title"] = title
-        self._instructions = instructions
+        self._writes = writes
+        self._instructions = instructions or (_GUIDE + WRITE_INSTRUCTIONS if writes else DEFAULT_INSTRUCTIONS)
         self._max_page = max_page
-        self._tools = {tool.name: tool for tool in self._build()}
+        self._now = now or (lambda: _dt.datetime.now(_dt.UTC))
+        self._tools = {tool.name: tool for tool in [*self._build(), *(self._build_writes() if writes else [])]}
 
     # ── the protocol ─────────────────────────────────────
 
@@ -565,6 +596,184 @@ class McpServer:
         connection = self._connection(arguments["connection"])
         return {"invoice": self._ask(CommandType.FETCH_INVOICE, {"document_id": arguments["document_id"]}, connection)}
 
+    # ── the tools that write ─────────────────────────────
+
+    def _build_writes(self) -> list[_Tool]:
+        return [
+            _Tool(
+                "write_record",
+                "Write a record",
+                "Create or update one record in a connection's books: a customer, supplier, item, ledger, tax "
+                "code or voucher, in the typed form read_records answers (kind, source_ref and the kind's own "
+                "fields). source_ref is your id for the record: writing the same source_ref again from the same "
+                "source answers the record already written, never a second one. A record that needs another "
+                "first (a voucher's party, a ledger's parent) is refused missing_dependency, naming what to "
+                "write first. describe_connector lists the kinds a connector writes (books_write_kinds).",
+                {
+                    "connection": _CONNECTION,
+                    "record": {
+                        "type": "object",
+                        "description": "The typed record. Its kind is one of: " + ", ".join(RECORD_KINDS) + ".",
+                    },
+                    "source": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Where the record comes from: the connector code of the ERP it was read "
+                        f"from, or a name for your own data. {DEFAULT_WRITE_SOURCE!r} when left out.",
+                    },
+                },
+                ("connection", "record"),
+                self._write_record,
+                destructive=True,
+            ),
+            _Tool(
+                "write_record_status",
+                "Write a status onto a record",
+                "Write a status onto a supplier or a purchase voucher in the ERP, where a person there reads "
+                "it: a short label, with optional detail and a link. The record itself is not changed. "
+                "describe_connector lists the kinds a connector takes a status on (record_status_kinds).",
+                {
+                    "connection": _CONNECTION,
+                    "kind": _KIND,
+                    "source_ref": {"type": "string", "minLength": 1, "description": "The record's id in the ERP."},
+                    "code": {"type": "string", "minLength": 1, "description": "A short machine-readable state."},
+                    "label": {"type": "string", "description": "What a person in the ERP reads."},
+                    "detail": {"type": "string", "description": "More, where the ERP has room for it."},
+                    "link": {"type": "string", "description": "Where a person reads more."},
+                    "severity": {
+                        "type": "string",
+                        "enum": list(STATUS_SEVERITIES),
+                        "description": "How much it matters. info when left out.",
+                    },
+                    "expected_revision": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The record's revision as you read it: the write is refused if it changed.",
+                    },
+                },
+                ("connection", "kind", "source_ref", "code"),
+                self._write_record_status,
+                destructive=False,
+            ),
+            _Tool(
+                "write_invoice_status",
+                "Write a status onto an invoice",
+                "Write a delivery or submission status onto a sales invoice in the ERP (submitted, approved, "
+                "rejected and the like), where a person there reads it. The invoice itself is not changed.",
+                {
+                    "connection": _CONNECTION,
+                    "document_id": {"type": "string", "minLength": 1, "description": "The invoice's id in the ERP."},
+                    "status_code": {"type": "string", "minLength": 1, "description": "A machine-readable status."},
+                    "status_label": {"type": "string", "description": "What a person in the ERP reads."},
+                    "status_detail": {"type": "string", "description": "More detail, from whoever took the invoice."},
+                    "reference": {"type": "string", "description": "The receiving service's reference for it."},
+                    "link": {"type": "string", "description": "Where a person reads more."},
+                },
+                ("connection", "document_id", "status_code"),
+                self._write_invoice_status,
+                destructive=False,
+            ),
+            _Tool(
+                "write_invoice_error",
+                "Write an error onto an invoice",
+                "Write an error onto a sales invoice in the ERP, for the person who must correct it: what is "
+                "wrong, which fields, and how to fix it. The invoice itself is not changed.",
+                {
+                    "connection": _CONNECTION,
+                    "document_id": {"type": "string", "minLength": 1, "description": "The invoice's id in the ERP."},
+                    "error_type": {"type": "string", "enum": [member.value for member in ErrorType]},
+                    "error_code": {"type": "string", "description": "A machine-readable code."},
+                    "error_message": {"type": "string", "description": "What is wrong, for a person."},
+                    "affected_fields": {"type": "array", "description": "The names of the fields affected."},
+                    "suggested_resolution": {"type": "string", "description": "How to fix it."},
+                },
+                ("connection", "document_id", "error_type"),
+                self._write_invoice_error,
+                destructive=False,
+            ),
+        ]
+
+    def _writable(self, connection_id: str) -> dict[str, Any]:
+        connection = self._connection(connection_id)
+        if connection.get(WRITES_FIELD) is not True:
+            raise _Refused(
+                ERROR_WRITES_NOT_ALLOWED,
+                "this connection does not take writes from an assistant; whoever owns it turns that on, "
+                "and nothing was written",
+            )
+        return connection
+
+    @staticmethod
+    def _written(result: Any) -> dict[str, Any]:
+        """A write's answer, or the refusal it carries: a refused write is an error the assistant reads."""
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            refused = result if isinstance(result, dict) else {}
+            missing = ", ".join(f"{m.get('kind')} {m.get('source_ref')}" for m in refused.get("missing") or [])
+            said = " ".join(part for part in (str(refused.get("detail") or ""), f"write first: {missing}") if part)
+            raise _Refused(
+                str(refused.get("reason") or "refused"), said if missing else str(refused.get("detail") or "")
+            )
+        return result
+
+    def _write_record(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        connection = self._writable(arguments["connection"])
+        record = arguments["record"]
+        kind, source_ref = record.get("kind"), record.get("source_ref")
+        if kind not in RECORD_KINDS or not isinstance(source_ref, str) or not source_ref:
+            raise _Refused(
+                "invalid_arguments",
+                f"record holds kind (one of {', '.join(RECORD_KINDS)}) and a source_ref that is not empty",
+            )
+        key = {
+            "source_connector": arguments.get("source", DEFAULT_WRITE_SOURCE),
+            "kind": kind,
+            "source_ref": source_ref,
+        }
+        return self._written(self._ask(CommandType.WRITE_RECORD, {"record": record, "key": key}, connection))
+
+    def _write_record_status(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        connection = self._writable(arguments["connection"])
+        status = {
+            name: arguments[name] for name in ("code", "label", "detail", "link", "severity") if name in arguments
+        }
+        payload: dict[str, Any] = {
+            "kind": arguments["kind"],
+            "source_ref": arguments["source_ref"],
+            "status": {**status, "at": self._now().isoformat()},
+        }
+        if "expected_revision" in arguments:
+            payload["expected_revision"] = arguments["expected_revision"]
+        answer = self._ask(CommandType.WRITE_RECORD_STATUS, payload, connection)
+        return self._written(answer.get("result"))
+
+    @staticmethod
+    def _acknowledged(answer: dict[str, Any]) -> dict[str, Any]:
+        if answer.get("acknowledged") is not True:
+            raise _Refused("not_written", "the connector did not write it")
+        return {"acknowledged": True}
+
+    def _write_invoice_status(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        connection = self._writable(arguments["connection"])
+        status: dict[str, Any] = {
+            name: arguments[name]
+            for name in ("status_code", "status_label", "status_detail", "link")
+            if name in arguments
+        }
+        if "reference" in arguments:
+            status["asp_reference_id"] = arguments["reference"]
+        status["timestamp"] = self._now().isoformat()
+        payload = {"document_id": arguments["document_id"], "status": status}
+        return self._acknowledged(self._ask(CommandType.WRITE_STATUS, payload, connection))
+
+    def _write_invoice_error(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        connection = self._writable(arguments["connection"])
+        names = ("error_type", "error_code", "error_message", "affected_fields", "suggested_resolution")
+        error = {name: arguments[name] for name in names if name in arguments}
+        if not all(isinstance(field, str) for field in error.get("affected_fields", [])):
+            raise _Refused("invalid_arguments", "affected_fields is a list of field names")
+        payload = {"document_id": arguments["document_id"], "error": error}
+        return self._acknowledged(self._ask(CommandType.WRITE_ERROR, payload, connection))
+
 
 # ── helpers ───────────────────────────────────────────────
 
@@ -601,8 +810,14 @@ def _header_value(sent: str) -> str:
     return sent
 
 
-_TYPES: dict[str, type] = {"string": str, "integer": int, "boolean": bool}
-_A = {"string": "a string", "integer": "a whole number", "boolean": "true or false"}
+_TYPES: dict[str, type] = {"string": str, "integer": int, "boolean": bool, "object": dict, "array": list}
+_A = {
+    "string": "a string",
+    "integer": "a whole number",
+    "boolean": "true or false",
+    "object": "an object",
+    "array": "a list",
+}
 
 
 def _problems(tool: _Tool, arguments: dict[str, Any]) -> list[str]:
@@ -628,10 +843,13 @@ def _problems(tool: _Tool, arguments: dict[str, Any]) -> list[str]:
 
 __all__ = [
     "DEFAULT_PAGE",
+    "DEFAULT_WRITE_SOURCE",
+    "ERROR_WRITES_NOT_ALLOWED",
     "HANDSHAKE_VERSIONS",
     "MAX_PAGE",
     "STATELESS_VERSION",
     "SUPPORTED_VERSIONS",
+    "WRITES_FIELD",
     "Connections",
     "McpReply",
     "McpServer",

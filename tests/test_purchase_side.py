@@ -258,7 +258,7 @@ def test_a_stream_that_names_no_next_cursor_stays_where_it_was():
 
 def test_since_warns_and_a_cursor_read_takes_no_since():
     adapter = BuylyAdapter()
-    with pytest.warns(DeprecationWarning, match=r"removed in 0\.12\.0") as warned:
+    with pytest.warns(DeprecationWarning, match=r"removed in 1\.0\.0") as warned:
         list(adapter.read_records(VOUCHER, since=AT))
     assert warned[0].filename == __file__, "the warning points at the caller's line"
     with pytest.raises(TypeError, match="not both"):

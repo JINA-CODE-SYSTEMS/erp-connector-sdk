@@ -7,6 +7,7 @@ would wire it; where a test needs an answer Ledgerly does not give, ``run`` is a
 from __future__ import annotations
 
 import base64
+import datetime as _dt
 import json
 from typing import Any
 
@@ -534,3 +535,238 @@ def test_a_host_s_own_failure_shows_its_type_and_none_of_its_words():
     assert reply.body["result"]["isError"] is True
     assert "made-up-secret-value" not in json.dumps(reply.body)
     assert reply.body["result"]["structuredContent"]["error"]["code"] == "RuntimeError"
+
+
+# ── the tools that write ─────────────────────────────────
+
+AT = _dt.datetime(2026, 12, 9, 10, 30, tzinfo=_dt.UTC)
+WRITE_TOOLS = ["write_record", "write_record_status", "write_invoice_status", "write_invoice_error"]
+CUSTOMER_RECORD = {"kind": "customer", "source_ref": "my-1", "name": "Example Customer Ltd"}
+
+
+@pytest.fixture
+def writing(host) -> Host:
+    """A host that offers the write tools, with one connection that takes writes and one that does not."""
+    host.rows = [
+        {"id": CONNECTION, "connector": "ledgerly", "state": "active", "writes": True},
+        {"id": "conn-read-only", "connector": "ledgerly", "state": "active", "writes": False},
+    ]
+    return host
+
+
+def _write(host: Host, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    return _call(host, name, arguments, writes=True, now=lambda: AT)
+
+
+def test_a_server_built_without_writes_offers_no_write_tool_and_knows_none(host):
+    host.rows[0]["writes"] = True  # the connection's say alone is not enough
+    names = [t["name"] for t in host.server().handle(_request("tools/list")).body["result"]["tools"]]
+    assert not set(names) & set(WRITE_TOOLS)
+    reply = host.server().handle(
+        _request("tools/call", {"name": "write_record", "arguments": {"connection": CONNECTION, "record": {}}})
+    )
+    assert reply.body["error"]["code"] == mcp.INVALID_PARAMS
+    assert host.commands == [] and host.adapter.written == {}
+    assert (
+        "No tool here changes anything" in host.server().handle(_request("initialize")).body["result"]["instructions"]
+    )
+
+
+def test_with_writes_the_four_are_listed_after_the_reads_and_marked_as_writing(writing):
+    reply = writing.server(writes=True).handle(_request("tools/list"))
+    tools = {t["name"]: t for t in reply.body["result"]["tools"]}
+    assert list(tools)[-4:] == WRITE_TOOLS and len(tools) == 11
+    for name in WRITE_TOOLS:
+        assert tools[name]["annotations"]["readOnlyHint"] is False
+        assert tools[name]["annotations"]["destructiveHint"] is (name == "write_record")
+    assert tools["read_records"]["annotations"] == {"title": "Read records", "readOnlyHint": True}
+    told = writing.server(writes=True).handle(_request("initialize")).body["result"]["instructions"]
+    assert "only when the person asked" in told and "No tool here changes anything" not in told
+    assert (
+        writing.server(writes=True, instructions="ours").handle(_request("initialize")).body["result"]["instructions"]
+        == "ours"
+    )
+
+
+@pytest.mark.parametrize("name", WRITE_TOOLS)
+def test_a_connection_that_does_not_say_writes_true_takes_none_and_no_command_runs(writing, name):
+    arguments = {
+        "write_record": {"record": CUSTOMER_RECORD},
+        "write_record_status": {"kind": "supplier", "source_ref": "s-1", "code": "checked"},
+        "write_invoice_status": {"document_id": "inv-1001", "status_code": "submitted"},
+        "write_invoice_error": {"document_id": "inv-1001", "error_type": "validation_error"},
+    }[name]
+    for connection in ("conn-read-only", "conn-of-someone-else"):
+        result = _write(writing, name, {"connection": connection, **arguments})
+        assert result["isError"] is True
+        expected = mcp.ERROR_WRITES_NOT_ALLOWED if connection == "conn-read-only" else "unknown_connection"
+        assert result["structuredContent"]["error"]["code"] == expected
+    for value in ("true", 1, None):  # only the boolean true allows
+        writing.rows[0]["writes"] = value
+        refused = _write(writing, name, {"connection": CONNECTION, **arguments})
+        assert refused["structuredContent"]["error"]["code"] == mcp.ERROR_WRITES_NOT_ALLOWED
+    assert writing.commands == [] and writing.adapter.written == {}
+    assert not [call for call in writing.adapter.calls if call[0].startswith("write")]
+
+
+def test_write_record_writes_once_under_its_key_and_a_repeat_answers_the_same_record(writing):
+    first = _write(writing, "write_record", {"connection": CONNECTION, "record": CUSTOMER_RECORD})
+    assert first["isError"] is False
+    assert first["structuredContent"]["ok"] is True and first["structuredContent"]["created"] is True
+    command, payload = writing.commands[-1]
+    assert command == "write_record"
+    assert payload["key"] == {"source_connector": mcp.DEFAULT_WRITE_SOURCE, "kind": "customer", "source_ref": "my-1"}
+    assert payload["record"] == CUSTOMER_RECORD
+    again = _write(writing, "write_record", {"connection": CONNECTION, "record": CUSTOMER_RECORD})
+    assert again["structuredContent"]["erp_id"] == first["structuredContent"]["erp_id"]
+    assert again["structuredContent"]["created"] is False
+    _write(writing, "write_record", {"connection": CONNECTION, "record": CUSTOMER_RECORD, "source": "zoho_books"})
+    assert writing.commands[-1][1]["key"]["source_connector"] == "zoho_books"
+
+
+def test_a_refused_write_is_an_error_result_that_names_what_to_write_first(writing):
+    ledger = {"kind": "ledger", "source_ref": "l-2", "name": "Sub", "nature": "asset", "parent": "l-1"}
+    result = _write(writing, "write_record", {"connection": CONNECTION, "record": ledger})
+    assert result["isError"] is True
+    error = result["structuredContent"]["error"]
+    assert error["code"] == "missing_dependency" and "ledger l-1" in error["message"]
+    unsupported = _write(
+        writing,
+        "write_record",
+        {"connection": CONNECTION, "record": {"kind": "item", "source_ref": "i-1", "name": "X"}},
+    )
+    assert unsupported["structuredContent"]["error"]["code"] == "unsupported_kind"
+
+
+@pytest.mark.parametrize(
+    "record",
+    [{}, {"kind": "customer"}, {"kind": "customer", "source_ref": ""}, {"kind": "sales_receipt", "source_ref": "r-1"}],
+)
+def test_a_record_without_a_kind_of_the_books_or_a_source_ref_is_refused_before_any_command(writing, record):
+    result = _write(writing, "write_record", {"connection": CONNECTION, "record": record})
+    assert result["structuredContent"]["error"]["code"] == "invalid_arguments"
+    assert writing.commands == []
+
+
+def test_a_record_the_far_side_cannot_read_is_an_error_result_that_quotes_none_of_it(writing):
+    record = {"kind": "customer", "source_ref": "my-2", "name": 5, "made_up_field": "made-up-account-number"}
+    result = _write(writing, "write_record", {"connection": CONNECTION, "record": record})
+    assert result["isError"] is True and result["structuredContent"]["error"]["code"] == "bad_request"
+    assert "made-up-account-number" not in json.dumps(result)
+
+
+def test_write_invoice_status_stamps_the_time_and_writes_through_the_connector(writing):
+    arguments = {
+        "connection": CONNECTION,
+        "document_id": "inv-1001",
+        "status_code": "submitted",
+        "status_label": "Submitted",
+        "reference": "ref-9",
+    }
+    result = _write(writing, "write_invoice_status", arguments)
+    assert result["isError"] is False and result["structuredContent"] == {"acknowledged": True}
+    command, payload = writing.commands[-1]
+    assert command == "write_status" and payload["document_id"] == "inv-1001"
+    assert payload["status"] == {
+        "status_code": "submitted",
+        "status_label": "Submitted",
+        "asp_reference_id": "ref-9",
+        "timestamp": AT.isoformat(),
+    }
+    assert ("write_status", ("inv-1001", "submitted"), {}) in writing.adapter.calls
+
+
+def _writing_stub(answers: dict[str, dict[str, Any]], seen: list[tuple[str, dict[str, Any]]]) -> mcp.McpServer:
+    def run(command_type: str, payload: dict[str, Any]) -> CommandResult:
+        seen.append((command_type, payload))
+        return CommandResult.succeeded(answers[command_type])
+
+    rows = [{"id": CONNECTION, "connector": "buyly", "writes": True}]
+    return mcp.McpServer(run, lambda: rows, name="h", version="1", writes=True, now=lambda: AT)
+
+
+def test_write_record_status_sends_the_status_and_answers_the_write():
+    seen: list[tuple[str, dict[str, Any]]] = []
+    server = _writing_stub({"write_record_status": {"result": {"ok": True, "erp_id": "s-1", "revision": "7"}}}, seen)
+    arguments = {
+        "connection": CONNECTION,
+        "kind": "supplier",
+        "source_ref": "s-1",
+        "code": "bank_checked",
+        "label": "Bank details checked",
+        "severity": "warning",
+        "expected_revision": "6",
+    }
+    reply = server.handle(_request("tools/call", {"name": "write_record_status", "arguments": arguments}))
+    assert reply.body["result"]["isError"] is False
+    assert reply.body["result"]["structuredContent"] == {"ok": True, "erp_id": "s-1", "revision": "7"}
+    command, payload = seen[0]
+    assert command == "write_record_status"
+    assert payload["kind"] == "supplier" and payload["source_ref"] == "s-1" and payload["expected_revision"] == "6"
+    assert payload["status"] == {
+        "code": "bank_checked",
+        "label": "Bank details checked",
+        "severity": "warning",
+        "at": AT.isoformat(),
+    }
+    # The shape is the wire's own: the far side reads it.
+    from erp_connector_sdk.wire import WriteRecordStatusRequest
+
+    WriteRecordStatusRequest.model_validate(payload)
+
+
+def test_a_refused_status_and_an_unacknowledged_write_are_error_results():
+    seen: list[tuple[str, dict[str, Any]]] = []
+    refused = {"result": {"ok": False, "reason": "conflict", "detail": "the record changed"}}
+    server = _writing_stub({"write_record_status": refused, "write_error": {"acknowledged": False}}, seen)
+    arguments = {"connection": CONNECTION, "kind": "supplier", "source_ref": "s-1", "code": "c"}
+    result = server.handle(_request("tools/call", {"name": "write_record_status", "arguments": arguments})).body[
+        "result"
+    ]
+    assert result["isError"] is True
+    assert result["structuredContent"]["error"] == {"code": "conflict", "message": "the record changed"}
+    arguments = {"connection": CONNECTION, "document_id": "inv-1", "error_type": "validation_error"}
+    result = server.handle(_request("tools/call", {"name": "write_invoice_error", "arguments": arguments})).body[
+        "result"
+    ]
+    assert result["isError"] is True and result["structuredContent"]["error"]["code"] == "not_written"
+
+
+def test_write_invoice_error_sends_an_error_the_far_side_reads():
+    from erp_connector_sdk.types import ErrorPayload
+
+    seen: list[tuple[str, dict[str, Any]]] = []
+    server = _writing_stub({"write_error": {"acknowledged": True}}, seen)
+    arguments = {
+        "connection": CONNECTION,
+        "document_id": "inv-1",
+        "error_type": "missing_field",
+        "error_message": "The buyer's tax number is missing",
+        "affected_fields": ["buyer.tax_number"],
+        "suggested_resolution": "Add it on the customer",
+    }
+    reply = server.handle(_request("tools/call", {"name": "write_invoice_error", "arguments": arguments}))
+    assert reply.body["result"]["structuredContent"] == {"acknowledged": True}
+    command, payload = seen[0]
+    assert command == "write_error" and payload["document_id"] == "inv-1"
+    assert ErrorPayload(**payload["error"]).affected_fields == ["buyer.tax_number"]
+    bad = {**arguments, "affected_fields": [1]}
+    result = server.handle(_request("tools/call", {"name": "write_invoice_error", "arguments": bad})).body["result"]
+    assert result["structuredContent"]["error"]["code"] == "invalid_arguments" and len(seen) == 1
+    wrong_type = {**arguments, "error_type": "made_up"}
+    result = server.handle(_request("tools/call", {"name": "write_invoice_error", "arguments": wrong_type})).body[
+        "result"
+    ]
+    assert "error_type is one of" in result["structuredContent"]["error"]["message"]
+
+
+def test_the_argument_types_a_write_takes_are_checked(writing):
+    result = _write(writing, "write_record", {"connection": CONNECTION, "record": "a customer"})
+    assert "record is an object" in result["structuredContent"]["error"]["message"]
+    result = _write(
+        writing,
+        "write_invoice_error",
+        {"connection": CONNECTION, "document_id": "i", "error_type": "validation_error", "affected_fields": "x"},
+    )
+    assert "affected_fields is a list" in result["structuredContent"]["error"]["message"]
+    assert writing.commands == []

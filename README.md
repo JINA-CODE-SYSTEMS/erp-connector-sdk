@@ -563,7 +563,7 @@ half, and check that what it read is complete.
   read started, so of two overlapping reads the slower never moves it back. A
   connector writes its read as a generator that `return`s the next cursor. A read
   without a cursor is as before. `read_records(kind, since=...)` still works and
-  warns: it is removed in 0.12.0. `stream.complete` says whether the read reached
+  warns: it is removed in 1.0.0. `stream.complete` says whether the read reached
   the end of what changed; a read that stopped short keeps its cursor.
 - **A revision on every record.** Every typed record and every tombstone carries
   `revision`, the ERP's own change counter for that record (Tally's alteration id,
@@ -855,7 +855,27 @@ knows an ERP, and it adds no dependency.
 | `read_totals` | `read_totals` |
 | `fetch_invoice` | `fetch_invoice` |
 
-Every tool reads. None writes to an ERP.
+Those seven read, and are always offered. Four more write, and are off unless
+the host and the connection both allow them:
+
+| Tool | Command behind it |
+| --- | --- |
+| `write_record` | `write_record`: create or update a customer, supplier, item, ledger, tax code or voucher |
+| `write_record_status` | `write_record_status`: a status onto a supplier or a purchase voucher |
+| `write_invoice_status` | `write_status`: a delivery status onto a sales invoice |
+| `write_invoice_error` | `write_error`: an error onto a sales invoice, for whoever must correct it |
+
+A host turns them on with `McpServer(..., writes=True)`; until it does they are
+not listed and a call to one names no tool. Each call is then still refused,
+`writes_not_allowed`, with no command run, unless the connection it names says
+`"writes": true` in what `connections()` answers: only the boolean `true`
+allows. So a host decides per connection, and a host that never passes `writes`
+offers reads only. `write_record` takes the typed record `read_records` answers
+and writes it under a key made of its `source`, kind and `source_ref`, so the
+same write repeated answers the record already written. A write the connector
+refuses (`missing_dependency`, `unsupported_kind`, a revision that changed) is
+an error result that says why and, for a missing dependency, what to write
+first. The bill writer is not offered as a tool.
 
 `McpServer` is the protocol and nothing else: it opens no socket. A host hands
 `handle(message, headers=...)` one decoded JSON-RPC message, and sends back the
@@ -1071,11 +1091,11 @@ pip install erp-connector-sdk
 Or from a git tag, which is the same code as the PyPI version of that number:
 
 ```
-pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.11.0"
+pip install "erp-connector-sdk @ git+https://github.com/JINA-CODE-SYSTEMS/erp-connector-sdk.git@v0.12.0"
 ```
 
 An application pins a tag exactly. A library that depends on the SDK declares
-a version range, e.g. `erp-connector-sdk>=0.11,<0.12`.
+a version range, e.g. `erp-connector-sdk>=0.12,<0.13`.
 
 Optional extras: `cassettes` (recorded HTTP fixtures, through vcrpy) and
 `countries` (reading a country out of free text, through pycountry).
@@ -1101,9 +1121,9 @@ From 1.0 the usual rule applies: only a major release breaks anything.
 
 | Name | Use instead | Kept until |
 | --- | --- | --- |
-| `read_records(kind, since=...)` | `read_records(kind, cursor=...)`, where the connector declares `BOOKS_CURSOR` | 0.12.0 |
+| `read_records(kind, since=...)` | `read_records(kind, cursor=...)`, where the connector declares `BOOKS_CURSOR` | 1.0.0 |
 
-Passing `since` warns with a `DeprecationWarning` that names `cursor` and 0.12.0, pointing at
+Passing `since` warns with a `DeprecationWarning` that names `cursor` and 1.0.0, pointing at
 the line that passed it. A connector's own `read_records` may keep its `since` parameter
 until then; it is still handed the value.
 

@@ -145,6 +145,9 @@ _KEPT_NAMES: dict[str, frozenset[str]] = {
     "erp_connector_sdk/toolkit/rate_limiter.py": frozenset({"tenant_connector_id"}),
     "erp_connector_sdk/toolkit/graphql.py": frozenset({"tenant_connector_id"}),
     "CHANGELOG.md": frozenset({"tenant_connector_id", "accepts_tenant_connector_id", "asp_reference_id"}),
+    # The status payload's field (types.py keeps its name): the MCP layer fills it from its own ``reference``.
+    "erp_connector_sdk/mcp.py": frozenset({"asp_reference_id"}),
+    "tests/test_mcp.py": frozenset({"asp_reference_id"}),
     # The README's table of names on their way out, and the wire field that is not one of them.
     "README.md": frozenset({"tenant_connector_id", "accepts_tenant_connector_id"}),
     # A field of the wire protocol: on the wire and in installed agents, so never renamed.

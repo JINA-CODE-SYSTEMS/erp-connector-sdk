@@ -3,6 +3,35 @@
 Every release is a tag, `v<version>`, and a tag is never moved. What a version
 number promises is in the README, under *What a version number promises*.
 
+## 0.12.0
+
+The MCP layer's write tools, off unless a host and a connection both allow them. Every change
+is an addition.
+
+### Added
+
+- **Four write tools in `erp_connector_sdk.mcp`**, each one shared command: `write_record`
+  (`write_record`), `write_record_status` (`write_record_status`), `write_invoice_status`
+  (`write_status`) and `write_invoice_error` (`write_error`). The bill writer is not offered.
+- **Off twice over.** `McpServer(..., writes=True)` lists them; without it they are not tools of
+  the server. Each call is then refused `writes_not_allowed`, with no command run, unless the
+  connection it names says `"writes": true` (`mcp.WRITES_FIELD`) in what `connections()` answers;
+  only the boolean `true` allows. A server built as in 0.11.0 offers the seven reads and nothing else.
+- `write_record` writes under a key of its `source` (`mcp.DEFAULT_WRITE_SOURCE` when left out),
+  kind and `source_ref`, so a repeated write answers the record already written. A write the
+  connector refuses is an error result that names the reason and what to write first.
+- The write tools are marked as writing (`readOnlyHint` false; `destructiveHint` true only for
+  `write_record`), and a server that offers them tells the assistant to write only what the person
+  asked for. `McpServer(now=...)` sets the clock a status is stamped with.
+
+### Changed
+
+- **`read_records(kind, since=...)` is removed in 1.0.0, not 0.12.0.** 0.11.0 moved it to 0.12.0;
+  naming the next minor release each time would stop every addition behind a removal. It stays,
+  with its `DeprecationWarning`, until 1.0.0.
+- `McpServer`'s `instructions` argument defaults to `""`, meaning the built-in text; passing
+  `mcp.DEFAULT_INSTRUCTIONS` still gives the read-only text.
+
 ## 0.11.0
 
 Tools for an assistant: a Model Context Protocol server over the shared commands. Every
